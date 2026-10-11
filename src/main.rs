@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod dj_fact_sources;
 mod dj_facts;
+mod dj_generate;
 mod errors;
 mod handlers;
 mod match_keys;
@@ -340,8 +341,16 @@ async fn main() -> anyhow::Result<()> {
         info!("DJ passage ingest worker started");
     }
 
-    let state =
-        Arc::new(AppContext::new(pool, dj_model_catalog, dj_voice_catalog).with_passages(passages));
+    let dj_generator = dj_generate::DjGenerator::from_config(
+        dj_generate::GeneratorConfig::from_env(),
+        &dj_voice_catalog,
+    )
+    .await;
+    let state = Arc::new(
+        AppContext::new(pool, dj_model_catalog, dj_voice_catalog)
+            .with_passages(passages)
+            .with_dj_generator(dj_generator),
+    );
 
     let app = build_router(state, config.cors_allowed_origins, config.max_body_size);
 

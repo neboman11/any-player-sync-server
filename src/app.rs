@@ -13,7 +13,7 @@ use tower_http::{
 };
 use tracing::warn;
 
-use crate::{dj_facts, handlers, passages::api as passages_api, state::AppContext};
+use crate::{dj_facts, dj_generate, handlers, passages::api as passages_api, state::AppContext};
 
 pub fn build_router(
     state: Arc<AppContext>,
@@ -93,6 +93,7 @@ pub fn build_router(
             get(handlers::dj_voice_model_download_by_id),
         )
         .route("/v1/dj-passages", get(passages_api::lookup))
+        .route("/v1/dj-breaks", post(dj_generate::generate_break))
         .route("/v1/dj-passages/played", post(passages_api::played))
         .route(
             "/v1/admin/dj-ingest",

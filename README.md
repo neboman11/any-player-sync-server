@@ -36,6 +36,7 @@ Environment variables:
 - `DJ_VOICE_MODELS_MANIFEST_PATH` (optional; path to the operator-owned AI DJ voice catalog JSON - see "AI DJ neural voice hosting" below)
 - `DJ_VOICE_MODEL_PATH` (optional single-voice compatibility fallback; absolute path to an AI DJ Piper/VITS voice bundle `.zip`)
 - `DJ_VOICE_MODEL_VERSION` (default: `unversioned`; a label for the configured voice bundle, used by clients for cache-busting)
+- `DJ_LLM_URL`, `DJ_LLM_MODEL`, `DJ_LLM_API_KEY`, `DJ_LLM_GGUF_PATH`, `DJ_TTS_URL`, `DJ_TTS_MODEL`, `DJ_TTS_VOICE`, `DJ_TTS_API_KEY`, `DJ_ESPEAK_DATA_DIR` (optional; server-side DJ break generation - see "Server-side AI DJ generation" below)
 
 Examples:
 
@@ -281,6 +282,40 @@ Catalog endpoints use the same bearer authentication as the legacy endpoints:
 
 - `GET /v1/dj-voice-models`
 - `GET /v1/dj-voice-models/{voice_id}/download`
+
+### Server-side AI DJ generation
+
+`POST /v1/dj-breaks` writes and voices one DJ break on the server, for apps set
+to generate breaks on the sync server (the Android default). The body is
+`{"title", "artist", "passages": [{"chunk_id", "text", "source"}], "voice_id"}`
+(passages as returned by `/v1/dj-passages`); the response is `audio/wav`, or
+`204` when the fact check rejects both drafts. It answers `503` unless both a
+script backend and a speech backend are configured. A URL wins when both of a
+pair are set.
+
+Script (Gemma 4 recommended):
+
+- `DJ_LLM_URL`: an OpenAI-compatible base URL such as `http://llama:8080/v1`
+  (llama.cpp server, Ollama, vLLM). `DJ_LLM_MODEL` (default `gemma4`) and
+  optional `DJ_LLM_API_KEY` are sent with each `/chat/completions` call, with
+  thinking off (`reasoning_effort: none`). With Ollama, use `DJ_LLM_MODEL=gemma4:e2b`.
+- `DJ_LLM_GGUF_PATH`: a Gemma 4 GGUF (for example `gemma-4-E2B-it-Q4_K_M.gguf`,
+  about 3 GB) run in-process on the CPU with llama.cpp. Budget the model size
+  plus about 1 GB of RAM. It needs a fast CPU: a break takes about 45 s on a
+  Zen 4 desktop but over 12 minutes on a Xeon E5-2650 v2, past the app's timeout.
+  The image targets Ivy Bridge (AVX, no AVX2); see the `Dockerfile`.
+
+Speech:
+
+- `DJ_TTS_URL`: an OpenAI-compatible `/audio/speech` base URL (for example
+  Kokoro-FastAPI at `http://kokoro:8880/v1`), with `DJ_TTS_MODEL` (default
+  `kokoro`), `DJ_TTS_VOICE` (default `am_fenrir`) and optional `DJ_TTS_API_KEY`.
+  It must return WAV.
+- `DJ_ESPEAK_DATA_DIR`: an `espeak-ng-data` directory (the image ships one at
+  `/usr/share/espeak-ng-data`), which turns on
+  in-process sherpa-onnx speech using the voice catalog's bundles. The app's
+  selected voice is used; bundles are extracted under the temp directory on
+  first use.
 
 ## Integration guide
 

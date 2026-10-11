@@ -73,6 +73,8 @@ pub struct AppContext {
     /// AI DJ passage retrieval and admin ingest (None when pgvector or the embedding model is
     /// missing).
     pub passages: Option<Arc<crate::passages::Passages>>,
+    /// Server-side DJ break generation (None unless a script and a speech backend are set).
+    pub dj_generator: Option<crate::dj_generate::DjGenerator>,
     user_channels: RwLock<HashMap<i64, broadcast::Sender<UpdateEvent>>>,
 }
 
@@ -83,6 +85,7 @@ impl AppContext {
             dj_model_catalog,
             dj_voice_catalog,
             passages: None,
+            dj_generator: None,
             user_channels: RwLock::new(HashMap::new()),
         }
     }
@@ -90,6 +93,11 @@ impl AppContext {
     /// Enables DJ passage retrieval and ingestion (None when pgvector or the model is missing).
     pub fn with_passages(mut self, passages: Option<Arc<crate::passages::Passages>>) -> Self {
         self.passages = passages;
+        self
+    }
+
+    pub fn with_dj_generator(mut self, generator: Option<crate::dj_generate::DjGenerator>) -> Self {
+        self.dj_generator = generator;
         self
     }
 
