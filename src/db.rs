@@ -390,12 +390,28 @@ pub async fn load_snapshot(pool: &PgPool, user_id: i64) -> Result<Snapshot, ApiE
     })
 }
 
+/// How a namespace write combines with the stored value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateMode {
+    /// `PUT`: the payload becomes the namespace value.
+    Replace,
+    /// `PATCH`: the payload object's top-level keys overwrite the stored object's keys; other keys
+    /// are kept. A stored value that is not an object is replaced.
+    Merge { max_bytes: i64 },
+}
+
 pub async fn update_namespace(
     pool: &PgPool,
     user_id: i64,
     namespace: Namespace,
     payload: NamespacePayload,
+    mode: UpdateMode,
 ) -> Result<(Snapshot, UpdateEvent), ApiError> {
+    if matches!(mode, UpdateMode::Merge { .. }) && !payload.data.is_object() {
+        return Err(ApiError::bad_request(
+            "merge data must be a JSON object".into(),
+        ));
+    }
     ensure_user_document(pool, user_id).await?;
 
     let mut transaction = pool.begin().await.map_err(|err| {
@@ -403,8 +419,9 @@ pub async fn update_namespace(
         ApiError::internal("failed to start transaction".to_string())
     })?;
 
+    // Row lock: the expected_version check and the write below must see the same version.
     let current = sqlx::query_as::<_, (i64,)>(
-        "SELECT version FROM user_sync_document WHERE user_id = $1 AND id = 1",
+        "SELECT version FROM user_sync_document WHERE user_id = $1 AND id = 1 FOR UPDATE",
     )
     .bind(user_id)
     .fetch_one(&mut *transaction)
@@ -429,25 +446,25 @@ pub async fn update_namespace(
     let updated_at = Utc::now();
     let data = payload.data;
 
-    let query = match namespace {
-        Namespace::AppState => {
-            "UPDATE user_sync_document SET app_state = $1, version = $2, updated_at = $3 WHERE user_id = $4 AND id = 1 \
-             RETURNING version, updated_at, app_state, playlists, provider_configuration, settings"
-        }
-        Namespace::Playlists => {
-            "UPDATE user_sync_document SET playlists = $1, version = $2, updated_at = $3 WHERE user_id = $4 AND id = 1 \
-             RETURNING version, updated_at, app_state, playlists, provider_configuration, settings"
-        }
-        Namespace::ProviderConfiguration => {
-            "UPDATE user_sync_document SET provider_configuration = $1, version = $2, updated_at = $3 WHERE user_id = $4 AND id = 1 \
-             RETURNING version, updated_at, app_state, playlists, provider_configuration, settings"
-        }
-        Namespace::Settings => {
-            "UPDATE user_sync_document SET settings = $1, version = $2, updated_at = $3 WHERE user_id = $4 AND id = 1 \
-             RETURNING version, updated_at, app_state, playlists, provider_configuration, settings"
-        }
+    let column = match namespace {
+        Namespace::AppState => "app_state",
+        Namespace::Playlists => "playlists",
+        Namespace::ProviderConfiguration => "provider_configuration",
+        Namespace::Settings => "settings",
         Namespace::Snapshot => unreachable!(),
     };
+    let (value, max_bytes) = match mode {
+        UpdateMode::Replace => ("$1".to_string(), None),
+        UpdateMode::Merge { max_bytes } => (
+            format!("CASE WHEN jsonb_typeof({column}) = 'object' THEN {column} || $1 ELSE $1 END"),
+            Some(max_bytes),
+        ),
+    };
+    let query = format!(
+        "UPDATE user_sync_document SET {column} = {value}, version = $2, updated_at = $3 WHERE user_id = $4 AND id = 1 \
+         AND ($5::bigint IS NULL OR octet_length(({value})::text) <= $5) \
+         RETURNING version, updated_at, app_state, playlists, provider_configuration, settings"
+    );
 
     let row = sqlx::query_as::<
         _,
@@ -459,16 +476,20 @@ pub async fn update_namespace(
             serde_json::Value,
             serde_json::Value,
         ),
-    >(query)
+    >(&query)
     .bind(data)
     .bind(new_version)
     .bind(updated_at)
     .bind(user_id)
-    .fetch_one(&mut *transaction)
+    .bind(max_bytes)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(|err| {
         error!(user_id, "failed to update snapshot: {err}");
         ApiError::internal("failed to update snapshot".to_string())
+    })?
+    .ok_or_else(|| {
+        ApiError::payload_too_large("merged app state exceeds the sync size limit".into())
     })?;
 
     transaction.commit().await.map_err(|err| {
@@ -508,7 +529,7 @@ pub async fn replace_snapshot(
     })?;
 
     let current = sqlx::query_as::<_, (i64,)>(
-        "SELECT version FROM user_sync_document WHERE user_id = $1 AND id = 1",
+        "SELECT version FROM user_sync_document WHERE user_id = $1 AND id = 1 FOR UPDATE",
     )
     .bind(user_id)
     .fetch_one(&mut *transaction)
@@ -819,5 +840,126 @@ mod tests {
         for result in results {
             result.expect("ensure_schema should succeed under concurrent callers");
         }
+    }
+
+    fn payload(expected_version: Option<i64>, data: serde_json::Value) -> NamespacePayload {
+        NamespacePayload {
+            expected_version,
+            client_id: Some("android".into()),
+            data,
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_updates_keep_unsent_keys_and_honor_expected_version() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&url).await.expect("test database");
+        ensure_schema(&pool).await.expect("schema");
+        let suffix: String = rand::rng()
+            .sample_iter(&Alphanumeric)
+            .take(12)
+            .map(char::from)
+            .collect();
+        let user = create_user(&pool, &format!("merge-{suffix}"), false)
+            .await
+            .expect("user");
+        let full = serde_json::json!({"state": "playing", "position": 0, "queue": [{"id": "a"}, {"id": "b"}]});
+        let (stored, _) = update_namespace(
+            &pool,
+            user.id,
+            Namespace::AppState,
+            payload(None, full),
+            UpdateMode::Replace,
+        )
+        .await
+        .expect("replace");
+
+        let (merged, event) = update_namespace(
+            &pool,
+            user.id,
+            Namespace::AppState,
+            payload(
+                Some(stored.version),
+                serde_json::json!({"state": "paused", "position": 4200}),
+            ),
+            UpdateMode::Merge { max_bytes: 1024 },
+        )
+        .await
+        .expect("merge");
+        assert_eq!(merged.version, stored.version + 1);
+        assert_eq!(event.version, merged.version);
+        assert_eq!(
+            merged.app_state,
+            serde_json::json!({"state": "paused", "position": 4200, "queue": [{"id": "a"}, {"id": "b"}]})
+        );
+
+        let stale = update_namespace(
+            &pool,
+            user.id,
+            Namespace::AppState,
+            payload(Some(stored.version), serde_json::json!({"position": 1})),
+            UpdateMode::Merge { max_bytes: 1024 },
+        )
+        .await;
+        assert!(stale.is_err(), "stale expected_version must conflict");
+        let not_object = update_namespace(
+            &pool,
+            user.id,
+            Namespace::AppState,
+            payload(None, serde_json::json!([1])),
+            UpdateMode::Merge { max_bytes: 1024 },
+        )
+        .await;
+        assert!(not_object.is_err(), "merge data must be an object");
+        let oversized = update_namespace(
+            &pool,
+            user.id,
+            Namespace::AppState,
+            payload(
+                Some(merged.version),
+                serde_json::json!({"extra": "x".repeat(50)}),
+            ),
+            UpdateMode::Merge { max_bytes: 100 },
+        )
+        .await;
+        let Err(error) = oversized else {
+            panic!("combined object exceeds limit");
+        };
+        assert_eq!(
+            axum::response::IntoResponse::into_response(error).status(),
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            load_snapshot(&pool, user.id)
+                .await
+                .expect("snapshot")
+                .version,
+            merged.version
+        );
+
+        // A snapshot replacement competes for the same version as a namespace update.
+        let snapshot = SnapshotPayload {
+            expected_version: Some(merged.version),
+            client_id: Some("desktop".into()),
+            app_state: serde_json::json!({"queue": [{"id": "c"}]}),
+            playlists: serde_json::json!([]),
+            provider_configuration: serde_json::json!({}),
+            settings: serde_json::json!({}),
+        };
+        let (replacement, patch) = tokio::join!(
+            replace_snapshot(&pool, user.id, snapshot),
+            update_namespace(
+                &pool,
+                user.id,
+                Namespace::AppState,
+                payload(Some(merged.version), serde_json::json!({"position": 2})),
+                UpdateMode::Merge { max_bytes: 1024 },
+            )
+        );
+        assert_ne!(replacement.is_ok(), patch.is_ok());
+        let (winner, _) = replacement.or(patch).expect("one update wins");
+        assert_eq!(winner.version, merged.version + 1);
     }
 }

@@ -95,6 +95,7 @@ WebSocket auth:
 
 - `GET /v1/state/app-state`
 - `PUT /v1/state/app-state`
+- `PATCH /v1/state/app-state`
 - `GET /v1/state/playlists`
 - `PUT /v1/state/playlists`
 - `GET /v1/state/provider-configuration`
@@ -113,6 +114,13 @@ WebSocket auth:
 ```
 
 If `expected_version` is provided and does not match current server version, server returns `409`.
+
+`PATCH /v1/state/app-state` takes the same body, but `data` must be an object: its top-level keys overwrite
+the stored object's keys and all other keys are kept. Clients use it to send app-state playback
+changes (state, position, current track) without resending the whole queue, passing the version
+their last write returned as `expected_version`. If the merged app state exceeds `MAX_BODY_SIZE`,
+the server rejects the patch with `413` without writing it. The response on success carries
+`version`, `updated_at` and `namespace` but omits `data`.
 
 ### Realtime updates
 
