@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Router,
+    Extension, Router,
     extract::DefaultBodyLimit,
     http::{HeaderValue, Method, Request, header},
     routing::{delete, get, patch, post},
@@ -113,10 +113,13 @@ pub fn build_router(
         )
         .route(
             "/v1/state/{namespace}",
-            get(handlers::get_namespace).put(handlers::put_namespace),
+            get(handlers::get_namespace)
+                .put(handlers::put_namespace)
+                .patch(handlers::patch_namespace),
         )
         .route("/v1/ws", get(handlers::ws_updates))
         .layer(DefaultBodyLimit::max(max_body_size))
+        .layer(Extension(max_body_size))
         .layer(CompressionLayer::new())
         .layer(cors)
         .layer(

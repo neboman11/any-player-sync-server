@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Extension, Json,
     body::Body,
     extract::{Path, Query, Request, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode, header},
@@ -13,8 +13,8 @@ use tower_http::services::ServeFile;
 
 use crate::{
     db::{
-        authenticate_token, create_token, create_user, list_users, load_snapshot, replace_snapshot,
-        revoke_token, set_user_disabled, update_namespace,
+        UpdateMode, authenticate_token, create_token, create_user, list_users, load_snapshot,
+        replace_snapshot, revoke_token, set_user_disabled, update_namespace,
     },
     errors::ApiError,
     models::{
@@ -307,7 +307,7 @@ pub async fn get_namespace(
         version: snapshot.version,
         updated_at: snapshot.updated_at,
         namespace,
-        data,
+        data: Some(data),
     }))
 }
 
@@ -317,22 +317,54 @@ pub async fn put_namespace(
     Path(namespace): Path<String>,
     Json(payload): Json<NamespacePayload>,
 ) -> Result<Json<UpdateResponse>, ApiError> {
-    let user = authenticate_with_headers(&state, &headers).await?;
-    let namespace = Namespace::parse(&namespace)?;
+    write_namespace(&state, &headers, &namespace, payload, UpdateMode::Replace).await
+}
+
+/// Merges the payload object's top-level keys into the namespace, so a client can update
+/// fields such as app-state playback position without resending its whole queue. The response
+/// carries the new version but not the (possibly large) merged data.
+pub async fn patch_namespace(
+    State(state): State<Arc<AppContext>>,
+    headers: HeaderMap,
+    Path(namespace): Path<String>,
+    Extension(max_body_size): Extension<usize>,
+    Json(payload): Json<NamespacePayload>,
+) -> Result<Json<UpdateResponse>, ApiError> {
+    let mode = UpdateMode::Merge {
+        max_bytes: i64::try_from(max_body_size).unwrap_or(i64::MAX),
+    };
+    write_namespace(&state, &headers, &namespace, payload, mode).await
+}
+
+async fn write_namespace(
+    state: &Arc<AppContext>,
+    headers: &HeaderMap,
+    namespace: &str,
+    payload: NamespacePayload,
+    mode: UpdateMode,
+) -> Result<Json<UpdateResponse>, ApiError> {
+    let user = authenticate_with_headers(state, headers).await?;
+    let namespace = Namespace::parse(namespace)?;
     if matches!(namespace, Namespace::Snapshot) {
         return Err(ApiError::bad_request(
             "snapshot is only available via /v1/snapshot".into(),
         ));
     }
+    if matches!(mode, UpdateMode::Merge { .. }) && !matches!(namespace, Namespace::AppState) {
+        return Err(ApiError::bad_request(
+            "PATCH is only supported for app-state".into(),
+        ));
+    }
 
-    let (snapshot, event) = update_namespace(&state.pool, user.id, namespace, payload).await?;
+    let (snapshot, event) =
+        update_namespace(&state.pool, user.id, namespace, payload, mode).await?;
     state.send_user_event(user.id, event).await;
 
     Ok(Json(UpdateResponse {
         version: snapshot.version,
         updated_at: snapshot.updated_at,
         namespace,
-        data: namespace_data(&snapshot, namespace),
+        data: (mode == UpdateMode::Replace).then(|| namespace_data(&snapshot, namespace)),
     }))
 }
 

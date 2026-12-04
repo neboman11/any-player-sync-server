@@ -45,6 +45,14 @@ impl ApiError {
         }
     }
 
+    pub fn payload_too_large(message: String) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "payload_too_large",
+            message,
+        }
+    }
+
     pub fn conflict(message: String) -> Self {
         Self {
             status: StatusCode::CONFLICT,
