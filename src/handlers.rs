@@ -292,8 +292,23 @@ pub async fn get_namespace(
     headers: HeaderMap,
     Path(namespace): Path<String>,
 ) -> Result<Json<UpdateResponse>, ApiError> {
-    let user = authenticate_with_headers(&state, &headers).await?;
-    let namespace = Namespace::parse(&namespace)?;
+    get_namespace_value(&state, &headers, &namespace).await
+}
+
+pub async fn get_app_state(
+    State(state): State<Arc<AppContext>>,
+    headers: HeaderMap,
+) -> Result<Json<UpdateResponse>, ApiError> {
+    get_namespace_value(&state, &headers, "app-state").await
+}
+
+async fn get_namespace_value(
+    state: &Arc<AppContext>,
+    headers: &HeaderMap,
+    namespace: &str,
+) -> Result<Json<UpdateResponse>, ApiError> {
+    let user = authenticate_with_headers(state, headers).await?;
+    let namespace = Namespace::parse(namespace)?;
     if matches!(namespace, Namespace::Snapshot) {
         return Err(ApiError::bad_request(
             "snapshot is only available via /v1/snapshot".into(),
@@ -320,20 +335,27 @@ pub async fn put_namespace(
     write_namespace(&state, &headers, &namespace, payload, UpdateMode::Replace).await
 }
 
+pub async fn put_app_state(
+    State(state): State<Arc<AppContext>>,
+    headers: HeaderMap,
+    Json(payload): Json<NamespacePayload>,
+) -> Result<Json<UpdateResponse>, ApiError> {
+    write_namespace(&state, &headers, "app-state", payload, UpdateMode::Replace).await
+}
+
 /// Merges the payload object's top-level keys into the namespace, so a client can update
 /// fields such as app-state playback position without resending its whole queue. The response
 /// carries the new version but not the (possibly large) merged data.
-pub async fn patch_namespace(
+pub async fn patch_app_state(
     State(state): State<Arc<AppContext>>,
     headers: HeaderMap,
-    Path(namespace): Path<String>,
     Extension(max_body_size): Extension<usize>,
     Json(payload): Json<NamespacePayload>,
 ) -> Result<Json<UpdateResponse>, ApiError> {
     let mode = UpdateMode::Merge {
         max_bytes: i64::try_from(max_body_size).unwrap_or(i64::MAX),
     };
-    write_namespace(&state, &headers, &namespace, payload, mode).await
+    write_namespace(&state, &headers, "app-state", payload, mode).await
 }
 
 async fn write_namespace(

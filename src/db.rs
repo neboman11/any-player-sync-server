@@ -485,8 +485,8 @@ pub async fn update_namespace(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|err| {
-        error!(user_id, "failed to update snapshot: {err}");
-        ApiError::internal("failed to update snapshot".to_string())
+        error!(user_id, "failed to update namespace: {err}");
+        ApiError::internal("failed to update namespace".to_string())
     })?
     .ok_or_else(|| {
         ApiError::payload_too_large("merged app state exceeds the sync size limit".into())

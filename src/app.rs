@@ -113,9 +113,13 @@ pub fn build_router(
         )
         .route(
             "/v1/state/{namespace}",
-            get(handlers::get_namespace)
-                .put(handlers::put_namespace)
-                .patch(handlers::patch_namespace),
+            get(handlers::get_namespace).put(handlers::put_namespace),
+        )
+        .route(
+            "/v1/state/app-state",
+            get(handlers::get_app_state)
+                .put(handlers::put_app_state)
+                .patch(handlers::patch_app_state),
         )
         .route("/v1/ws", get(handlers::ws_updates))
         .layer(DefaultBodyLimit::max(max_body_size))
