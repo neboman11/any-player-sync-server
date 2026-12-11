@@ -41,6 +41,11 @@ When writing any domain:
    - merge or prefer server state based on domain policy
    - retry write if still needed
 
+To change only some top-level app-state keys while the server already holds this client's queue,
+send `PATCH /v1/state/app-state` with the same body. Keys in `data` overwrite the stored ones;
+other keys are kept. Pass the version from your previous write as `expected_version` so a write
+by another client turns the patch into a `409`. Servers without PATCH support answer `405`.
+
 Recommended merge policy:
 - `app_state`: prefer latest server by default
 - `playlists`: merge by playlist ID where possible

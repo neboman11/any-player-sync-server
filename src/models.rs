@@ -19,7 +19,9 @@ pub struct UpdateResponse {
     pub version: i64,
     pub updated_at: DateTime<Utc>,
     pub namespace: Namespace,
-    pub data: Value,
+    /// Omitted for `PATCH` responses, which only confirm the new version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
