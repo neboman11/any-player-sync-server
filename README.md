@@ -296,7 +296,7 @@ Catalog endpoints use the same bearer authentication as the legacy endpoints:
 
 `POST /v1/dj-breaks` writes and voices one DJ break on the server, for apps set
 to generate breaks on the sync server (the Android default). The body is
-`{"title", "artist", "passages": [{"chunk_id", "text", "source"}], "voice_id", "max_seconds"}`
+`{"title", "artist", "passages": [{"chunk_id", "text", "source"}], "voice_id", "max_seconds", "local_time"}`
 (passages as returned by `/v1/dj-passages`); the response is `audio/wav`, or
 `204` when the fact check rejects both drafts. It answers `503` unless both a
 script backend and a speech backend are configured. A URL wins when both of a
@@ -306,6 +306,15 @@ Optional `max_seconds` (3-60) asks for a 1-2 sentence break sized to fit a
 song's instrumental opening. The server converts it to a word budget, measures
 the synthesized speech, and retries once with fewer words if it runs long. It
 returns the last attempt either way, so clients must check the audio length.
+
+Optional `local_time` is the listener's RFC 3339 date-time with offset (for
+example `2026-12-13T19:42:05-06:00`). The script gets only the day and part of
+day ("Sunday evening") as context and may mention it in passing. Scripts never
+speak in the first person (I, me, we, us, our, ...); a draft that does is
+rewritten, like one that fails the fact check. Non-Latin names (for example
+Japanese titles) are romanized for the English voice after the fact check,
+Hepburn for Japanese; if no usable reading comes back, the break is skipped
+(`204`) rather than spoken wrongly.
 
 Script (Gemma 4 recommended):
 
