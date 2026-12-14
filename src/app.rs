@@ -13,7 +13,9 @@ use tower_http::{
 };
 use tracing::warn;
 
-use crate::{dj_facts, dj_generate, handlers, passages::api as passages_api, state::AppContext};
+use crate::{
+    dj_facts, dj_generate, dj_intros, handlers, passages::api as passages_api, state::AppContext,
+};
 
 pub fn build_router(
     state: Arc<AppContext>,
@@ -94,6 +96,13 @@ pub fn build_router(
         )
         .route("/v1/dj-passages", get(passages_api::lookup))
         .route("/v1/dj-breaks", post(dj_generate::generate_break))
+        .route("/v1/dj-intros/lookup", post(dj_intros::lookup))
+        .route(
+            "/v1/dj-intros/exclusions",
+            get(dj_intros::list_exclusions)
+                .put(dj_intros::put_exclusion)
+                .delete(dj_intros::delete_exclusion),
+        )
         .route("/v1/dj-passages/played", post(passages_api::played))
         .route(
             "/v1/admin/dj-ingest",
@@ -127,12 +136,11 @@ pub fn build_router(
         .layer(CompressionLayer::new())
         .layer(cors)
         .layer(
-            // Redact query strings from /v1/ws spans to avoid logging bearer
-            // tokens that may be passed via the `token` query parameter.
+            // Redact query strings containing websocket bearer tokens or DJ track metadata.
             TraceLayer::new_for_http().make_span_with(|request: &Request<_>| {
                 let uri = if matches!(
                     request.uri().path(),
-                    "/v1/ws" | "/v1/dj-facts" | "/v1/dj-passages"
+                    "/v1/ws" | "/v1/dj-facts" | "/v1/dj-passages" | "/v1/dj-intros/exclusions"
                 ) {
                     request.uri().path().to_owned()
                 } else {

@@ -110,6 +110,25 @@ pub async fn ensure_schema(pool: &PgPool) -> anyhow::Result<()> {
     .await?;
 
     sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS dj_track_intros (
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            track_key TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            artist TEXT NOT NULL DEFAULT '',
+            vocal_onset_ms INTEGER,
+            analyzed_ms INTEGER,
+            analyzer_version INTEGER,
+            analysis_failed BOOLEAN NOT NULL DEFAULT FALSE,
+            excluded BOOLEAN NOT NULL DEFAULT FALSE,
+            excluded_at TIMESTAMPTZ,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY (user_id, track_key)
+        )"#,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
         r#"CREATE TABLE IF NOT EXISTS dj_facts (
             id BIGSERIAL PRIMARY KEY,
             song_key TEXT NOT NULL,

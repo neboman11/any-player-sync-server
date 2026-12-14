@@ -75,6 +75,7 @@ pub struct AppContext {
     pub passages: Option<Arc<crate::passages::Passages>>,
     /// Server-side DJ break generation (None unless a script and a speech backend are set).
     pub dj_generator: Option<crate::dj_generate::DjGenerator>,
+    pub(crate) dj_intro_analyzer: Option<Arc<crate::dj_intros::IntroAnalyzer>>,
     user_channels: RwLock<HashMap<i64, broadcast::Sender<UpdateEvent>>>,
 }
 
@@ -86,6 +87,7 @@ impl AppContext {
             dj_voice_catalog,
             passages: None,
             dj_generator: None,
+            dj_intro_analyzer: None,
             user_channels: RwLock::new(HashMap::new()),
         }
     }
@@ -98,6 +100,14 @@ impl AppContext {
 
     pub fn with_dj_generator(mut self, generator: Option<crate::dj_generate::DjGenerator>) -> Self {
         self.dj_generator = generator;
+        self
+    }
+
+    pub(crate) fn with_dj_intro_analyzer(
+        mut self,
+        analyzer: Option<Arc<crate::dj_intros::IntroAnalyzer>>,
+    ) -> Self {
+        self.dj_intro_analyzer = analyzer;
         self
     }
 

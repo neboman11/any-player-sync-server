@@ -106,7 +106,7 @@ All errors follow:
 
 ## Security notes (for production)
 
-Current backend is intentionally minimal, does not enforce auth, and uses a single global sync state. On its own it is **not safe to expose** to any untrusted network.
+The backend authenticates `/v1/*` requests with per-user bearer tokens and scopes synced state to the authenticated user. Use TLS and rate limits when exposing the service beyond a trusted local network.
 
 You MUST only:
 - run this backend directly on `localhost`/a strictly trusted local network **or**
@@ -118,7 +118,44 @@ For any non-localhost or production-like deployment, you MUST ensure at least:
 - Per-user account scoping (separate rows/documents per user or tenant, not a single global state)
 - Rate limiting and request size limits (set `MAX_BODY_SIZE` and proxy-level limits)
 
-To restrict allowed CORS origins, set the `CORS_ALLOWED_ORIGINS` environment variable to a comma-separated list of allowed origins (e.g. `http://localhost:3000,http://localhost:4200`). If unset, all origins are permitted.
+To allow browser requests from other origins, set `CORS_ALLOWED_ORIGINS` to a comma-separated list (e.g. `http://localhost:3000,http://localhost:4200`). If unset, cross-origin requests are rejected.
+
+## DJ talk-over intros
+
+All routes below require `Authorization: Bearer <token>`. Timings and exclusions
+are scoped to that token's user. Use `track_key = "<source>:<id>"` with the
+lowercase source name, for example `jellyfin:abc123`, `plex:42`, or `custom:123`.
+The key may be at most 512 UTF-8 bytes; title and artist may each be at most
+1000 UTF-8 bytes. Spotify tracks should use a plain DJ break without lookup.
+
+`POST /v1/dj-intros/lookup`:
+
+```json
+{"track_key":"jellyfin:abc123","title":"Song","artist":"Artist","url":"https://media.example.net/Audio/abc123/stream","headers":{"X-Emby-Token":"…"}}
+```
+
+The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000}`.
+`url` may be null and `headers` may be omitted. `headers` holds the request
+headers the app sends when streaming `url` (at most 16; `Range`, `Host`,
+hop-by-hop and `Proxy-Authorization` are rejected). The server returns a cached
+timing for the current analyzer version or fetches up to 8 MiB from `url` with a
+30-second fetch timeout, sending `headers` only to the URL's origin, including
+across up to five redirects. The client does not send audio bytes and should allow two minutes for a synchronous lookup.
+
+If no vocals are found, the onset is the analyzed duration (at most 90 seconds).
+A null onset means unknown; use a plain break. Missing URLs, missing
+models, and fetch failures do not create cache entries; decode failures are
+cached for the current analyzer version. `excluded: true` always means play the
+song's intro clean, regardless of its timing.
+
+- `GET /v1/dj-intros/exclusions` returns `200` with a newest-first array of
+  `{"track_key":"jellyfin:abc123","title":"Song","artist":"Artist"}` objects.
+- `PUT /v1/dj-intros/exclusions` takes the same object and returns `204`.
+- `DELETE /v1/dj-intros/exclusions?track_key=jellyfin%3Aabc123` clears the flag and
+  returns `204` even if it was already clear. It keeps any cached timing.
+
+See [server setup](../README.md#dj-talk-over-intros) for the Sherpa-ONNX model
+download and `DJ_SPLEETER_VOCALS_MODEL` / `DJ_SPLEETER_ACCOMPANIMENT_MODEL`.
 
 ## Suggested app abstractions
 

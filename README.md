@@ -37,6 +37,7 @@ Environment variables:
 - `DJ_VOICE_MODEL_PATH` (optional single-voice compatibility fallback; absolute path to an AI DJ Piper/VITS voice bundle `.zip`)
 - `DJ_VOICE_MODEL_VERSION` (default: `unversioned`; a label for the configured voice bundle, used by clients for cache-busting)
 - `DJ_LLM_URL`, `DJ_LLM_MODEL`, `DJ_LLM_API_KEY`, `DJ_LLM_GGUF_PATH`, `DJ_TTS_URL`, `DJ_TTS_MODEL`, `DJ_TTS_VOICE`, `DJ_TTS_API_KEY`, `DJ_ESPEAK_DATA_DIR` (optional; server-side DJ break generation - see "Server-side AI DJ generation" below)
+- `DJ_SPLEETER_VOCALS_MODEL`, `DJ_SPLEETER_ACCOMPANIMENT_MODEL` (optional; server-side vocal onset analysis)
 
 Examples:
 
@@ -324,6 +325,39 @@ Speech:
   in-process sherpa-onnx speech using the voice catalog's bundles. The app's
   selected voice is used; bundles are extracted under the temp directory on
   first use.
+
+
+### DJ talk-over intros
+
+The server can find where vocals start in Jellyfin, Plex, and custom HTTP(S)
+tracks so the app can play a DJ break over the instrumental intro. Spotify tracks
+are not analyzed. The server fetches the audio directly; clients do not upload it.
+
+Download and extract the [Sherpa-ONNX Spleeter 2-stem model](https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems-fp16.tar.bz2).
+Set `DJ_SPLEETER_VOCALS_MODEL` and `DJ_SPLEETER_ACCOMPANIMENT_MODEL` to the
+absolute paths of `vocals.fp16.onnx` and `accompaniment.fp16.onnx`, respectively.
+Mount the files into the container if running in Docker. With either model unset
+or unloadable, uncached lookups return a null onset; saved timings and exclusions
+remain available.
+
+The server fetches each track from the URL the app streams it from, using the
+request headers the app itself streams with (for example Jellyfin's auth
+headers; Plex tokens are part of the URL). Any HTTP(S) service the app uses is
+trusted. Those headers are only sent to the track's own origin; redirects to
+another origin are followed without them. Because accounts can make the server
+fetch arbitrary URLs, only give accounts to trusted users.
+
+Authenticated endpoints:
+
+- `POST /v1/dj-intros/lookup` — returns the account's exclusion flag and cached
+  or newly analyzed vocal onset for a track.
+- `GET /v1/dj-intros/exclusions` — lists the account's excluded tracks, newest first.
+- `PUT /v1/dj-intros/exclusions` — upserts a track exclusion (`204`).
+- `DELETE /v1/dj-intros/exclusions?track_key=<urlencoded>` — clears an exclusion
+  without deleting the track's timing (`204`).
+
+See the [client contract](docs/app-integration.md#dj-talk-over-intros) for the
+request/response shapes and caching rules.
 
 ## Integration guide
 
