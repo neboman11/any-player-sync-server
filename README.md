@@ -364,7 +364,7 @@ fetch arbitrary URLs, only give accounts to trusted users.
 Authenticated endpoints:
 
 - `POST /v1/dj-intros/lookup` — returns the account's exclusion flag and cached
-  or newly analyzed vocal onset for a track.
+  or newly analyzed vocal onset and fade-out for a track.
 - `GET /v1/dj-intros/exclusions` — lists the account's excluded tracks, newest first.
 - `PUT /v1/dj-intros/exclusions` — upserts a track exclusion (`204`).
 - `DELETE /v1/dj-intros/exclusions?track_key=<urlencoded>` — clears an exclusion

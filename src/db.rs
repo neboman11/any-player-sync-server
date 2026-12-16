@@ -131,7 +131,8 @@ pub async fn ensure_schema(pool: &PgPool) -> anyhow::Result<()> {
     sqlx::query(
         "ALTER TABLE dj_track_intros
             ADD COLUMN IF NOT EXISTS manual_onset_ms INTEGER,
-            ADD COLUMN IF NOT EXISTS manual_at TIMESTAMPTZ",
+            ADD COLUMN IF NOT EXISTS manual_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS outro_ms INTEGER",
     )
     .execute(&mut *tx)
     .await?;

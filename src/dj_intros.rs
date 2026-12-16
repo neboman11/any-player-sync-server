@@ -24,8 +24,12 @@ use crate::{errors::ApiError, handlers::authenticate_with_headers, state::AppCon
 
 pub(crate) use worker::{WORKER_ARG, run_worker};
 
-const ANALYZER_VERSION: i32 = 1;
+/// Version 2 added fade-out detection, so version 1 results are analyzed again.
+const ANALYZER_VERSION: i32 = 2;
+/// The vocal analysis reads at most this much of the start of a track.
 const FETCH_LIMIT: usize = 8 * 1024 * 1024;
+/// Fade-out detection needs the whole track; longer files are not checked for a fade.
+const FULL_FETCH_LIMIT: usize = 128 * 1024 * 1024;
 
 pub(crate) struct IntroConfig {
     pub(crate) vocals: Option<PathBuf>,
@@ -34,6 +38,12 @@ pub(crate) struct IntroConfig {
 
 type FlightKey = (i64, String);
 type Timing = Option<(i32, i32)>;
+
+/// One analysis of a track: its vocal timing (None when that failed) and fade-out.
+struct Analysis {
+    timing: Timing,
+    outro_ms: Option<i32>,
+}
 type Flights = Mutex<HashMap<FlightKey, watch::Receiver<Option<bool>>>>;
 
 pub(crate) struct IntroAnalyzer {
@@ -53,7 +63,7 @@ impl IntroAnalyzer {
         };
         // Redirects are followed in fetch_audio so app credentials never leave the track's origin.
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(120))
             .redirect(reqwest::redirect::Policy::none())
             .build();
         let Ok(http) = http else {
@@ -81,15 +91,15 @@ impl IntroAnalyzer {
         })
     }
 
-    async fn analyze(&self, url: Url, headers: &HeaderMap) -> Option<Timing> {
+    async fn analyze(&self, url: Url, headers: &HeaderMap) -> Option<Analysis> {
         // Queue before fetching so waiting analyses do not accumulate audio buffers.
         let mut worker = self.worker.clone().lock_owned().await;
         worker.as_ref()?;
-        let bytes = fetch_audio(&self.http, url, headers).await?;
+        let (bytes, complete) = fetch_audio(&self.http, url, headers, FULL_FETCH_LIMIT).await?;
         let models = self.models.clone();
         tokio::task::spawn_blocking(move || {
-            match worker.as_mut()?.analyze(&bytes) {
-                Ok(result) => Some(result),
+            let timing = match worker.as_mut()?.analyze(&bytes[..bytes.len().min(FETCH_LIMIT)]) {
+                Ok(result) => result,
                 Err(_) => {
                     // The worker died on this audio: cache it as unanalyzable so it is not retried,
                     // and start a fresh worker for the next track.
@@ -97,9 +107,13 @@ impl IntroAnalyzer {
                     *worker = worker::Worker::start(&models.0, &models.1)
                         .inspect_err(|_| tracing::warn!("could not restart Spleeter worker; DJ intro analysis disabled until restart"))
                         .ok();
-                    Some(None)
+                    None
                 }
-            }
+            };
+            drop(worker);
+            // A truncated download would put its cut-off in place of the track's real ending.
+            let outro_ms = complete.then(|| audio::outro_ms(bytes)).flatten();
+            Some(Analysis { timing, outro_ms })
         }).await.ok().flatten()
     }
 }
@@ -125,11 +139,10 @@ async fn analyze_once(
                 tokio::spawn(async move {
                     let result = async {
                         let row = stored(&state.pool, user_id, &key.1).await?;
-                        if row.manual.is_none()
-                            && row.analysis.is_none()
-                            && let Some(timing) = analyzer.analyze(url, &headers).await
+                        if row.analysis.is_none()
+                            && let Some(analysis) = analyzer.analyze(url, &headers).await
                         {
-                            store_analysis(&state.pool, user_id, &track, timing).await?;
+                            store_analysis(&state.pool, user_id, &track, &analysis).await?;
                         }
                         Ok::<_, ApiError>(())
                     }
@@ -241,6 +254,8 @@ pub(crate) struct LookupResponse {
     vocal_onset_ms: Option<i32>,
     manual: bool,
     analyzed_onset_ms: Option<i32>,
+    /// How long before the end of the track its fade-out is half done; null without a fade-out.
+    outro_ms: Option<i32>,
 }
 
 /// Longest vocal start a user may set by hand: 30 minutes.
@@ -276,14 +291,20 @@ fn valid_http_url(url: &Url) -> bool {
 
 const MAX_REDIRECTS: usize = 5;
 
-async fn fetch_audio(client: &reqwest::Client, url: Url, headers: &HeaderMap) -> Option<Vec<u8>> {
+/// Fetches at most `limit` bytes from the start of the track; the flag is true when that is the
+/// whole track.
+async fn fetch_audio(
+    client: &reqwest::Client,
+    url: Url,
+    headers: &HeaderMap,
+    limit: usize,
+) -> Option<(Vec<u8>, bool)> {
     let origin = url.origin();
     let mut url = url;
     let mut redirects = 0;
+    let range = format!("bytes=0-{}", limit - 1);
     let mut resp = loop {
-        let mut req = client
-            .get(url.clone())
-            .header(header::RANGE, "bytes=0-8388607");
+        let mut req = client.get(url.clone()).header(header::RANGE, &range);
         // Like the app's own player, only send its credentials to the track's own origin.
         if url.origin() == origin {
             req = req.headers(headers.clone());
@@ -309,13 +330,13 @@ async fn fetch_audio(client: &reqwest::Client, url: Url, headers: &HeaderMap) ->
         _ => return None,
     }
     let mut data = Vec::new();
-    while data.len() < FETCH_LIMIT {
+    while data.len() < limit {
         let Some(chunk) = resp.chunk().await.ok()? else {
-            break;
+            return Some((data, true));
         };
-        data.extend_from_slice(&chunk[..chunk.len().min(FETCH_LIMIT - data.len())]);
+        data.extend_from_slice(&chunk[..chunk.len().min(limit - data.len())]);
     }
-    Some(data)
+    Some((data, false))
 }
 
 fn db_error(err: sqlx::Error) -> ApiError {
@@ -329,14 +350,23 @@ struct Stored {
     manual: Option<i32>,
     /// None when there is no result for this analyzer version; Some(None) is a cached failure.
     analysis: Option<Option<i32>>,
+    /// The current analysis's fade-out.
+    outro: Option<i32>,
 }
 
-/// excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms
-type StoredRow = (bool, Option<i32>, Option<i32>, bool, Option<i32>);
+/// excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms, outro_ms
+type StoredRow = (
+    bool,
+    Option<i32>,
+    Option<i32>,
+    bool,
+    Option<i32>,
+    Option<i32>,
+);
 
 async fn stored(pool: &PgPool, user_id: i64, key: &str) -> Result<Stored, ApiError> {
     let row: Option<StoredRow> = sqlx::query_as(
-        "SELECT excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms
+        "SELECT excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms, outro_ms
          FROM dj_track_intros WHERE user_id = $1 AND track_key = $2",
     )
     .bind(user_id)
@@ -345,11 +375,14 @@ async fn stored(pool: &PgPool, user_id: i64, key: &str) -> Result<Stored, ApiErr
     .await
     .map_err(db_error)?;
     Ok(row
-        .map(|(excluded, version, onset, failed, manual)| Stored {
-            excluded,
-            manual,
-            analysis: (version == Some(ANALYZER_VERSION) && (onset.is_some() || failed))
-                .then_some(onset),
+        .map(|(excluded, version, onset, failed, manual, outro)| {
+            let current = version == Some(ANALYZER_VERSION) && (onset.is_some() || failed);
+            Stored {
+                excluded,
+                manual,
+                analysis: current.then_some(onset),
+                outro: outro.filter(|_| current),
+            }
         })
         .unwrap_or_default())
 }
@@ -358,18 +391,21 @@ async fn store_analysis(
     pool: &PgPool,
     user_id: i64,
     track: &Track,
-    timing: Timing,
+    analysis: &Analysis,
 ) -> Result<(), ApiError> {
+    let timing = analysis.timing;
     sqlx::query(
-        "INSERT INTO dj_track_intros (user_id, track_key, title, artist, vocal_onset_ms, analyzed_ms, analyzer_version, analysis_failed)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "INSERT INTO dj_track_intros (user_id, track_key, title, artist, vocal_onset_ms, analyzed_ms, analyzer_version, analysis_failed, outro_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (user_id, track_key) DO UPDATE SET
              vocal_onset_ms = EXCLUDED.vocal_onset_ms, analyzed_ms = EXCLUDED.analyzed_ms,
-             analyzer_version = EXCLUDED.analyzer_version, analysis_failed = EXCLUDED.analysis_failed, updated_at = now()
+             analyzer_version = EXCLUDED.analyzer_version, analysis_failed = EXCLUDED.analysis_failed,
+             outro_ms = EXCLUDED.outro_ms, updated_at = now()
          WHERE dj_track_intros.analyzer_version IS NULL OR dj_track_intros.analyzer_version < EXCLUDED.analyzer_version",
     ).bind(user_id).bind(&track.track_key).bind(&track.title).bind(&track.artist)
         .bind(timing.map(|(onset, _)| onset)).bind(timing.map(|(_, duration)| duration))
-        .bind(ANALYZER_VERSION).bind(timing.is_none()).execute(pool).await.map_err(db_error)?;
+        .bind(ANALYZER_VERSION).bind(timing.is_none()).bind(analysis.outro_ms)
+        .execute(pool).await.map_err(db_error)?;
     Ok(())
 }
 
@@ -383,9 +419,8 @@ pub(crate) async fn lookup(
     let forwarded = forwarded_headers(&request.headers)?;
     let track_key = &request.track.track_key;
     let mut row = stored(&state.pool, user.id, track_key).await?;
-    // A manual vocal start replaces analysis, so the track is never fetched.
-    if row.manual.is_none()
-        && row.analysis.is_none()
+    // Analysis also finds the fade-out, so it runs even when the vocal start was set by hand.
+    if row.analysis.is_none()
         && matches!(
             track_key.split_once(':'),
             Some(("jellyfin" | "plex" | "custom", _))
@@ -409,6 +444,7 @@ pub(crate) async fn lookup(
         vocal_onset_ms: row.manual.or(analyzed),
         manual: row.manual.is_some(),
         analyzed_onset_ms: analyzed,
+        outro_ms: row.outro,
     }))
 }
 

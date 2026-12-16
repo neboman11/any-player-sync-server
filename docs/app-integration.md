@@ -134,16 +134,21 @@ The key may be at most 512 UTF-8 bytes; title and artist may each be at most
 {"track_key":"jellyfin:abc123","title":"Song","artist":"Artist","url":"https://media.example.net/Audio/abc123/stream","headers":{"X-Emby-Token":"…"}}
 ```
 
-The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000,"manual":false,"analyzed_onset_ms":12000}`.
+The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000,"manual":false,"analyzed_onset_ms":12000,"outro_ms":6500}`.
 `vocal_onset_ms` is the manual vocal start when one is set (`manual: true`),
 otherwise the analyzed one; `analyzed_onset_ms` is always the analyzed value.
-A track with a manual vocal start is never fetched or analyzed.
+`outro_ms` is how long before the end of the track its fade-out is half done,
+including any trailing silence, or null when the track does not fade out. The
+app may start a DJ break that much before the song ends. A manual vocal start
+does not stop analysis, which also finds the fade-out.
 `url` may be null and `headers` may be omitted. `headers` holds the request
 headers the app sends when streaming `url` (at most 16; `Range`, `Host`,
 hop-by-hop and `Proxy-Authorization` are rejected). The server returns a cached
-timing for the current analyzer version or fetches up to 8 MiB from `url` with a
-30-second fetch timeout, sending `headers` only to the URL's origin, including
-across up to five redirects. The client does not send audio bytes and should allow two minutes for a synchronous lookup.
+timing for the current analyzer version or fetches the track (up to 128 MiB)
+from `url` with a two-minute fetch timeout, sending `headers` only to the URL's
+origin, including across up to five redirects. Vocals are analyzed in the first
+8 MiB; fade-outs are only detected when the whole track was fetched. The client
+does not send audio bytes and should allow two minutes for a synchronous lookup.
 
 If no vocals are found, the onset is the analyzed duration (at most 90 seconds).
 A null onset means unknown; use a plain break. Missing URLs, missing

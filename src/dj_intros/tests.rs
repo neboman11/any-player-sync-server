@@ -48,6 +48,104 @@ fn ignores_leakage_and_voice_below_absolute_floor() {
     }
 }
 
+/// Mean power for `blocks` of [audio::BLOCK_MS] at `db` dBFS.
+fn level(db: f32, blocks: usize) -> Vec<f32> {
+    vec![10_f32.powf(db / 10.0); blocks]
+}
+
+/// A 60 s body at -12 dBFS with bar-to-bar movement of ±1.5 dB.
+fn body() -> Vec<f32> {
+    (0..240)
+        .map(|i| 10_f32.powf((-12.0 + if i % 8 < 4 { 1.5 } else { -1.5 }) / 10.0))
+        .collect()
+}
+
+/// A fade of `blocks` from -12 dBFS down to -80 dBFS, linear in dB.
+fn fade(blocks: usize) -> Vec<f32> {
+    fade_from(-12.0, blocks)
+}
+
+/// A fade of `blocks` from `db` dBFS down to -80 dBFS, linear in dB.
+fn fade_from(db: f32, blocks: usize) -> Vec<f32> {
+    (0..blocks)
+        .map(|i| 10_f32.powf((db - (80.0 + db) * (i + 1) as f32 / blocks as f32) / 10.0))
+        .collect()
+}
+
+fn outro(blocks: &[f32]) -> Option<i32> {
+    audio::outro_from_blocks(blocks, (blocks.len() * audio::BLOCK_MS) as i64)
+}
+
+#[test]
+fn finds_the_middle_of_a_fade_out_including_trailing_silence() {
+    let track = [body(), fade(40), level(-120.0, 8)].concat();
+    // The 10 s fade is 6 dB below the body after ~0.7 s and reaches -60 dBFS after ~7 s, so its
+    // midpoint is ~3.9 s in; the fade's remaining ~6 s and 2 s of silence follow.
+    let ms = outro(&track).unwrap();
+    assert!((7_500..=8_800).contains(&ms), "{ms}");
+}
+
+#[test]
+fn fades_from_a_quiet_final_section_are_measured_from_that_section() {
+    // 30 s at -16 dBFS after a louder body, then an 8 s fade: the quiet section is not part of it.
+    let track = [body(), level(-16.0, 120), fade_from(-16.0, 32)].concat();
+    let ms = outro(&track).unwrap();
+    assert!((4_000..=5_500).contains(&ms), "{ms}");
+}
+
+#[test]
+fn abrupt_endings_quiet_codas_and_swells_are_not_fades() {
+    assert_eq!(outro(&[body(), level(-120.0, 8)].concat()), None, "abrupt");
+    // A 40 s quiet coda puts the last loud moment far too early for a fade.
+    assert_eq!(
+        outro(&[body(), level(-30.0, 160), level(-120.0, 8)].concat()),
+        None,
+        "coda"
+    );
+    let mut swell = fade(40);
+    swell[20..26].fill(10_f32.powf(-20.0 / 10.0));
+    assert_eq!(outro(&[body(), swell].concat()), None, "swell");
+    assert_eq!(outro(&level(-120.0, 400)), None, "silent");
+}
+
+#[test]
+fn detects_a_fade_out_in_decoded_audio() {
+    const RATE: usize = 8_000;
+    let (body_s, fade_s, silence_s) = (20, 8, 2);
+    let samples: Vec<i16> = (0..(body_s + fade_s + silence_s) * RATE)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let gain_db = if t < body_s as f32 {
+                0.0
+            } else if t < (body_s + fade_s) as f32 {
+                -70.0 * (t - body_s as f32) / fade_s as f32
+            } else {
+                return 0;
+            };
+            let amplitude = 0.5 * 10_f32.powf(gain_db / 20.0);
+            (amplitude * (t * 440.0 * std::f32::consts::TAU).sin() * 32_767.0) as i16
+        })
+        .collect();
+    let mut wav = Vec::new();
+    let data_len = (samples.len() * 2) as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&(RATE as u32).to_le_bytes());
+    wav.extend_from_slice(&(RATE as u32 * 2).to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    // The body is at -9 dBFS: the fade is 6 dB below it ~0.7 s in and reaches -60 dBFS ~5.8 s in.
+    let ms = audio::outro_ms(wav).unwrap();
+    assert!((6_400..=7_200).contains(&ms), "{ms}");
+}
+
 #[test]
 fn forwards_app_headers_but_not_server_controlled_ones() {
     let ok = BTreeMap::from([
@@ -137,14 +235,16 @@ async fn sends_app_credentials_only_to_the_tracks_origin() {
         "secret".to_owned(),
     )]))
     .unwrap();
-    let bytes = fetch_audio(
+    let (bytes, complete) = fetch_audio(
         &client,
         Url::parse(&format!("{origin}/song")).unwrap(),
         &headers,
+        FETCH_LIMIT,
     )
     .await
     .unwrap();
     assert_eq!(bytes, b"other-audio");
+    assert!(complete);
     let secret = Some("secret".to_owned());
     assert_eq!(
         *seen.lock().unwrap(),
@@ -154,6 +254,17 @@ async fn sends_app_credentials_only_to_the_tracks_origin() {
             ("elsewhere".to_owned(), None),
         ]
     );
+    // A download cut off at the limit is not the whole track, so its ending is not analyzed.
+    let (bytes, complete) = fetch_audio(
+        &client,
+        Url::parse(&format!("{elsewhere}/audio")).unwrap(),
+        &HeaderMap::new(),
+        5,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bytes, b"other");
+    assert!(!complete);
 }
 
 #[test]
@@ -204,9 +315,17 @@ async fn exclusions_are_user_private_and_do_not_overwrite_cached_analysis() {
         title: "Song".into(),
         artist: "Artist".into(),
     };
-    store_analysis(&pool, owner, &track, Some((1200, 9000)))
-        .await
-        .unwrap();
+    store_analysis(
+        &pool,
+        owner,
+        &track,
+        &Analysis {
+            timing: Some((1200, 9000)),
+            outro_ms: Some(4_500),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         put_exclusion(state.clone(), bearer(&token), Json(track.clone()))
             .await
@@ -226,6 +345,7 @@ async fn exclusions_are_user_private_and_do_not_overwrite_cached_analysis() {
         .0;
     assert!(response.excluded);
     assert_eq!(response.vocal_onset_ms, Some(1200));
+    assert_eq!(response.outro_ms, Some(4_500));
     let other = lookup(
         state.clone(),
         bearer(&other_token),
@@ -324,9 +444,17 @@ async fn manual_onsets_override_analysis_and_are_user_private() {
             .0
         }
     };
-    store_analysis(&pool, owner, &track, Some((3_000, 9_000)))
-        .await
-        .unwrap();
+    store_analysis(
+        &pool,
+        owner,
+        &track,
+        &Analysis {
+            timing: Some((3_000, 9_000)),
+            outro_ms: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         put_onset(
             state.clone(),

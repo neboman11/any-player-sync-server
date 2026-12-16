@@ -11,6 +11,7 @@ use sherpa_onnx::LinearResampler;
 use symphonia::core::{
     audio::SampleBuffer,
     codecs::{CODEC_TYPE_NULL, DecoderOptions},
+    errors::Error as DecodeError,
     formats::FormatOptions,
     io::MediaSourceStream,
     meta::MetadataOptions,
@@ -25,77 +26,176 @@ struct Stereo {
     rate: i32,
 }
 
-fn decode(bytes: Vec<u8>) -> Option<Stereo> {
+/// Calls `frame(rate, left, right)` for each decoded frame, as stereo, until it returns false.
+/// Returns true only when the whole stream decoded cleanly to its end at one sample rate.
+fn decode_frames(bytes: Vec<u8>, mut frame: impl FnMut(i32, f32, f32) -> bool) -> bool {
     let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
-    let mut format = symphonia::default::get_probe()
-        .format(
-            &Hint::new(),
-            stream,
-            &FormatOptions {
-                enable_gapless: true,
-                ..Default::default()
-            },
-            &MetadataOptions::default(),
-        )
-        .ok()?
-        .format;
-    let track = format.tracks().iter().find(|track| {
+    let Ok(probed) = symphonia::default::get_probe().format(
+        &Hint::new(),
+        stream,
+        &FormatOptions {
+            enable_gapless: true,
+            ..Default::default()
+        },
+        &MetadataOptions::default(),
+    ) else {
+        return false;
+    };
+    let mut format = probed.format;
+    let Some(track) = format.tracks().iter().find(|track| {
         track.codec_params.codec != CODEC_TYPE_NULL
             && symphonia::default::get_codecs()
                 .get_codec(track.codec_params.codec)
                 .is_some()
-    })?;
-    let id = track.id;
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .ok()?;
-    let mut stereo = Stereo {
-        channels: [Vec::new(), Vec::new()],
-        rate: 0,
+    }) else {
+        return false;
     };
+    let id = track.id;
+    let Ok(mut decoder) =
+        symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())
+    else {
+        return false;
+    };
+    let mut stream_rate = 0;
     let mut buffer: Option<SampleBuffer<f32>> = None;
-    while let Ok(packet) = format.next_packet() {
+    loop {
+        let packet = match format.next_packet() {
+            Ok(packet) => packet,
+            Err(DecodeError::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return stream_rate != 0;
+            }
+            Err(_) => return false,
+        };
         if packet.track_id() != id {
             continue;
         }
         let Ok(decoded) = decoder.decode(&packet) else {
-            break;
+            return false;
         };
         let spec = *decoded.spec();
         let channels = spec.channels.count();
         // Bound decoded memory even if a container claims an unreasonable sample rate.
         if !(1..=384_000).contains(&spec.rate) || channels == 0 {
-            break;
+            return false;
         }
         let rate = spec.rate as i32;
-        if stereo.rate != 0 && stereo.rate != rate {
-            break;
+        if stream_rate != 0 && stream_rate != rate {
+            return false;
         }
-        stereo.rate = rate;
-        let remaining = rate as usize * MAX_SECONDS - stereo.channels[0].len();
+        stream_rate = rate;
         let samples =
             buffer.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
         if samples.capacity() < decoded.capacity() * channels {
             *samples = SampleBuffer::new(decoded.capacity() as u64, spec);
         }
         samples.copy_interleaved_ref(decoded);
-        for frame in samples.samples().chunks_exact(channels).take(remaining) {
-            let (left, right) = match frame {
+        for samples in samples.samples().chunks_exact(channels) {
+            let (left, right) = match samples {
                 [mono] => (*mono, *mono),
                 [left, right] => (*left, *right),
                 _ => {
-                    let mono = frame.iter().sum::<f32>() / channels as f32;
+                    let mono = samples.iter().sum::<f32>() / channels as f32;
                     (mono, mono)
                 }
             };
-            stereo.channels[0].push(left);
-            stereo.channels[1].push(right);
-        }
-        if stereo.channels[0].len() == rate as usize * MAX_SECONDS {
-            break;
+            if !frame(rate, left, right) {
+                return false;
+            }
         }
     }
+}
+
+fn decode(bytes: Vec<u8>) -> Option<Stereo> {
+    let mut stereo = Stereo {
+        channels: [Vec::new(), Vec::new()],
+        rate: 0,
+    };
+    decode_frames(bytes, |rate, left, right| {
+        stereo.rate = rate;
+        stereo.channels[0].push(left);
+        stereo.channels[1].push(right);
+        stereo.channels[0].len() < rate as usize * MAX_SECONDS
+    });
     (!stereo.channels[0].is_empty()).then_some(stereo)
+}
+
+/// Loudness envelope resolution for fade-out detection.
+pub(super) const BLOCK_MS: usize = 250;
+
+/// How long before the end of a complete track its fade-out is half done, or None when it does
+/// not fade out. Decodes the whole track, keeping only a [BLOCK_MS] power envelope.
+pub(super) fn outro_ms(bytes: Vec<u8>) -> Option<i32> {
+    let mut blocks = Vec::new();
+    let (mut sum, mut count, mut width, mut frames) = (0_f64, 0, 0, 0_u64);
+    let mut stream_rate = 0;
+    let complete = decode_frames(bytes, |rate, left, right| {
+        if width == 0 {
+            stream_rate = rate;
+            width = rate as usize * BLOCK_MS / 1000;
+        }
+        sum += f64::from(left * left + right * right) / 2.0;
+        count += 1;
+        frames += 1;
+        if count == width {
+            blocks.push((sum / count as f64) as f32);
+            (sum, count) = (0.0, 0);
+        }
+        true
+    });
+    if !complete || width == 0 {
+        return None;
+    }
+    if count > 0 {
+        blocks.push((sum / count as f64) as f32);
+    }
+    outro_from_blocks(&blocks, (frames * 1000 / stream_rate as u64) as i64)
+}
+
+/// Fade-out detection on mean-power blocks of [BLOCK_MS] covering a track of `total_ms`.
+///
+/// Walking back from the last block above -60 dBFS, the fade starts at the last 1 s level within
+/// 4 dB of the median level of the 10 s before it, so a fade from a quiet final section counts.
+/// It lasts 2–25 s, never swells back by more than 4 dB, and ends at least 20 dB below where it
+/// started. Abrupt endings, short ring-outs, long quiet codas and swells are not fades. Returns the
+/// time from the fade's midpoint to the end of the track, which includes any trailing silence.
+pub(super) fn outro_from_blocks(blocks: &[f32], total_ms: i64) -> Option<i32> {
+    let db = |power: f32| 10.0 * (power.max(1e-12)).log10();
+    let end = blocks.iter().rposition(|&power| db(power) > -60.0)?;
+    // At least 10 s of audible track; shorter clips have no meaningful body level.
+    if end < 40 {
+        return None;
+    }
+    let smoothed: Vec<f32> = (0..=end)
+        .map(|i| {
+            let window = &blocks[i.saturating_sub(2)..=(i + 1).min(end)];
+            db(window.iter().sum::<f32>() / window.len() as f32)
+        })
+        .collect();
+    let before = |i: usize| {
+        let mut window = smoothed[i.saturating_sub(40)..i].to_vec();
+        window.sort_by(f32::total_cmp);
+        window[window.len() / 2]
+    };
+    let start = (8..end).rev().find(|&i| smoothed[i] >= before(i) - 4.0)?;
+    let body = before(start);
+    let blocks_long = end - start;
+    if !(8..=100).contains(&blocks_long) {
+        return None;
+    }
+    let tail = &smoothed[end.saturating_sub(4)..end];
+    if tail.iter().sum::<f32>() / tail.len() as f32 > body - 20.0 {
+        return None;
+    }
+    let mut quietest = f32::INFINITY;
+    for &level in &smoothed[start..=end] {
+        if level > quietest + 4.0 {
+            return None;
+        }
+        quietest = quietest.min(level);
+    }
+    let block = BLOCK_MS as i64;
+    let midpoint = ((start as i64 + 1) * block + (end as i64 + 1) * block) / 2;
+    i32::try_from(total_ms - midpoint).ok().filter(|ms| *ms > 0)
 }
 
 pub(super) fn onset_ms(vocals: [&[f32]; 2], mix: [&[f32]; 2], rate: usize) -> i32 {
