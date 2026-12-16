@@ -270,3 +270,107 @@ async fn exclusions_are_user_private_and_do_not_overwrite_cached_analysis() {
     assert!(!response.excluded);
     assert_eq!(response.vocal_onset_ms, Some(1200));
 }
+
+#[test]
+fn manual_onsets_must_be_within_thirty_minutes() {
+    let onset = |vocal_onset_ms| ManualOnset {
+        track: Track {
+            track_key: "jellyfin:42".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+        },
+        vocal_onset_ms,
+    };
+    assert!(onset(0).validate().is_ok());
+    assert!(onset(MAX_MANUAL_ONSET_MS).validate().is_ok());
+    assert!(onset(-1).validate().is_err());
+    assert!(onset(MAX_MANUAL_ONSET_MS + 1).validate().is_err());
+}
+
+#[tokio::test]
+async fn manual_onsets_override_analysis_and_are_user_private() {
+    let Ok(db_url) = std::env::var("TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&db_url).await.unwrap();
+    ensure_schema(&pool).await.unwrap();
+    let (owner, token) = user_with_token(&pool, false).await;
+    let (_, other_token) = user_with_token(&pool, false).await;
+    let state = State(Arc::new(AppContext::new(
+        pool.clone(),
+        Default::default(),
+        Default::default(),
+    )));
+    let track = Track {
+        track_key: "jellyfin:7".into(),
+        title: "Song".into(),
+        artist: "Artist".into(),
+    };
+    let lookup_as = |token: String| {
+        let state = state.clone();
+        let track = track.clone();
+        async move {
+            lookup(
+                state,
+                bearer(&token),
+                Json(LookupRequest {
+                    track,
+                    url: None,
+                    headers: BTreeMap::new(),
+                }),
+            )
+            .await
+            .unwrap()
+            .0
+        }
+    };
+    store_analysis(&pool, owner, &track, Some((3_000, 9_000)))
+        .await
+        .unwrap();
+    assert_eq!(
+        put_onset(
+            state.clone(),
+            bearer(&token),
+            Json(ManualOnset {
+                track: track.clone(),
+                vocal_onset_ms: 21_500,
+            })
+        )
+        .await
+        .unwrap(),
+        StatusCode::NO_CONTENT
+    );
+    let response = lookup_as(token.clone()).await;
+    assert_eq!(response.vocal_onset_ms, Some(21_500));
+    assert!(response.manual);
+    assert_eq!(response.analyzed_onset_ms, Some(3_000));
+    let other = lookup_as(other_token.clone()).await;
+    assert_eq!(other.vocal_onset_ms, None);
+    assert!(!other.manual);
+    assert!(
+        list_onsets(state.clone(), bearer(&other_token))
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    let listed = list_onsets(state.clone(), bearer(&token)).await.unwrap().0;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].track.track_key, "jellyfin:7");
+    assert_eq!(listed[0].vocal_onset_ms, 21_500);
+    assert_eq!(
+        delete_onset(
+            state.clone(),
+            bearer(&token),
+            Query(TrackKey {
+                track_key: track.track_key.clone()
+            })
+        )
+        .await
+        .unwrap(),
+        StatusCode::NO_CONTENT
+    );
+    let response = lookup_as(token).await;
+    assert_eq!(response.vocal_onset_ms, Some(3_000));
+    assert!(!response.manual);
+}

@@ -129,6 +129,14 @@ pub async fn ensure_schema(pool: &PgPool) -> anyhow::Result<()> {
     .await?;
 
     sqlx::query(
+        "ALTER TABLE dj_track_intros
+            ADD COLUMN IF NOT EXISTS manual_onset_ms INTEGER,
+            ADD COLUMN IF NOT EXISTS manual_at TIMESTAMPTZ",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
         r#"CREATE TABLE IF NOT EXISTS dj_facts (
             id BIGSERIAL PRIMARY KEY,
             song_key TEXT NOT NULL,

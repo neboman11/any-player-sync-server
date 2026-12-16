@@ -124,7 +124,9 @@ async fn analyze_once(
                 // A client disconnect must not cancel an in-flight fetch or skip saving its timing.
                 tokio::spawn(async move {
                     let result = async {
-                        if stored(&state.pool, user_id, &key.1).await?.1.is_none()
+                        let row = stored(&state.pool, user_id, &key.1).await?;
+                        if row.manual.is_none()
+                            && row.analysis.is_none()
                             && let Some(timing) = analyzer.analyze(url, &headers).await
                         {
                             store_analysis(&state.pool, user_id, &track, timing).await?;
@@ -235,7 +237,32 @@ fn forwarded_headers(headers: &BTreeMap<String, String>) -> Result<HeaderMap, Ap
 pub(crate) struct LookupResponse {
     track_key: String,
     excluded: bool,
+    /// The manual onset when one is set, otherwise the analyzed one.
     vocal_onset_ms: Option<i32>,
+    manual: bool,
+    analyzed_onset_ms: Option<i32>,
+}
+
+/// Longest vocal start a user may set by hand: 30 minutes.
+const MAX_MANUAL_ONSET_MS: i32 = 30 * 60 * 1000;
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct ManualOnset {
+    #[serde(flatten)]
+    track: Track,
+    vocal_onset_ms: i32,
+}
+
+impl ManualOnset {
+    fn validate(&self) -> Result<(), ApiError> {
+        self.track.validate()?;
+        if !(0..=MAX_MANUAL_ONSET_MS).contains(&self.vocal_onset_ms) {
+            return Err(ApiError::bad_request(
+                "vocal_onset_ms must be between 0 and 1800000".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -296,14 +323,20 @@ fn db_error(err: sqlx::Error) -> ApiError {
     ApiError::internal("DJ intro database operation failed".into())
 }
 
-// The outer option distinguishes no cached result for this version from a cached failure.
-async fn stored(
-    pool: &PgPool,
-    user_id: i64,
-    key: &str,
-) -> Result<(bool, Option<Option<i32>>), ApiError> {
-    let row: Option<(bool, Option<i32>, Option<i32>, bool)> = sqlx::query_as(
-        "SELECT excluded, analyzer_version, vocal_onset_ms, analysis_failed
+#[derive(Default)]
+struct Stored {
+    excluded: bool,
+    manual: Option<i32>,
+    /// None when there is no result for this analyzer version; Some(None) is a cached failure.
+    analysis: Option<Option<i32>>,
+}
+
+/// excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms
+type StoredRow = (bool, Option<i32>, Option<i32>, bool, Option<i32>);
+
+async fn stored(pool: &PgPool, user_id: i64, key: &str) -> Result<Stored, ApiError> {
+    let row: Option<StoredRow> = sqlx::query_as(
+        "SELECT excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms
          FROM dj_track_intros WHERE user_id = $1 AND track_key = $2",
     )
     .bind(user_id)
@@ -311,13 +344,14 @@ async fn stored(
     .fetch_optional(pool)
     .await
     .map_err(db_error)?;
-    Ok(match row {
-        Some((excluded, Some(ANALYZER_VERSION), onset, failed)) if onset.is_some() || failed => {
-            (excluded, Some(onset))
-        }
-        Some((excluded, ..)) => (excluded, None),
-        None => (false, None),
-    })
+    Ok(row
+        .map(|(excluded, version, onset, failed, manual)| Stored {
+            excluded,
+            manual,
+            analysis: (version == Some(ANALYZER_VERSION) && (onset.is_some() || failed))
+                .then_some(onset),
+        })
+        .unwrap_or_default())
 }
 
 async fn store_analysis(
@@ -348,8 +382,10 @@ pub(crate) async fn lookup(
     request.track.validate()?;
     let forwarded = forwarded_headers(&request.headers)?;
     let track_key = &request.track.track_key;
-    let (mut excluded, mut cached) = stored(&state.pool, user.id, track_key).await?;
-    if cached.is_none()
+    let mut row = stored(&state.pool, user.id, track_key).await?;
+    // A manual vocal start replaces analysis, so the track is never fetched.
+    if row.manual.is_none()
+        && row.analysis.is_none()
         && matches!(
             track_key.split_once(':'),
             Some(("jellyfin" | "plex" | "custom", _))
@@ -363,14 +399,89 @@ pub(crate) async fn lookup(
     {
         // The server trusts whatever service the app streams from and uses the app's credentials.
         analyze_once(state.clone(), analyzer, user.id, &request, url, forwarded).await?;
-        // Exclusions can change during a synchronous lookup, independently of the cache.
-        (excluded, cached) = stored(&state.pool, user.id, track_key).await?;
+        // Exclusions and manual onsets can change during a synchronous lookup.
+        row = stored(&state.pool, user.id, track_key).await?;
     }
+    let analyzed = row.analysis.flatten();
     Ok(Json(LookupResponse {
         track_key: request.track.track_key,
-        excluded,
-        vocal_onset_ms: cached.flatten(),
+        excluded: row.excluded,
+        vocal_onset_ms: row.manual.or(analyzed),
+        manual: row.manual.is_some(),
+        analyzed_onset_ms: analyzed,
     }))
+}
+
+pub(crate) async fn list_onsets(
+    State(state): State<Arc<AppContext>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ManualOnset>>, ApiError> {
+    let user = authenticate_with_headers(&state, &headers).await?;
+    let rows: Vec<(String, String, String, i32)> = sqlx::query_as(
+        "SELECT track_key, title, artist, manual_onset_ms FROM dj_track_intros
+         WHERE user_id = $1 AND manual_onset_ms IS NOT NULL
+         ORDER BY manual_at DESC, track_key",
+    )
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(db_error)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(track_key, title, artist, vocal_onset_ms)| ManualOnset {
+                track: Track {
+                    track_key,
+                    title,
+                    artist,
+                },
+                vocal_onset_ms,
+            })
+            .collect(),
+    ))
+}
+
+pub(crate) async fn put_onset(
+    State(state): State<Arc<AppContext>>,
+    headers: HeaderMap,
+    Json(onset): Json<ManualOnset>,
+) -> Result<StatusCode, ApiError> {
+    let user = authenticate_with_headers(&state, &headers).await?;
+    onset.validate()?;
+    sqlx::query(
+        "INSERT INTO dj_track_intros (user_id, track_key, title, artist, manual_onset_ms, manual_at)
+         VALUES ($1, $2, $3, $4, $5, now())
+         ON CONFLICT (user_id, track_key) DO UPDATE SET
+             title = EXCLUDED.title, artist = EXCLUDED.artist,
+             manual_onset_ms = EXCLUDED.manual_onset_ms, manual_at = now(), updated_at = now()",
+    )
+    .bind(user.id)
+    .bind(onset.track.track_key)
+    .bind(onset.track.title)
+    .bind(onset.track.artist)
+    .bind(onset.vocal_onset_ms)
+    .execute(&state.pool)
+    .await
+    .map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn delete_onset(
+    State(state): State<Arc<AppContext>>,
+    headers: HeaderMap,
+    Query(key): Query<TrackKey>,
+) -> Result<StatusCode, ApiError> {
+    let user = authenticate_with_headers(&state, &headers).await?;
+    validate_key(&key.track_key)?;
+    sqlx::query(
+        "UPDATE dj_track_intros SET manual_onset_ms = NULL, manual_at = NULL, updated_at = now()
+         WHERE user_id = $1 AND track_key = $2 AND manual_onset_ms IS NOT NULL",
+    )
+    .bind(user.id)
+    .bind(key.track_key)
+    .execute(&state.pool)
+    .await
+    .map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn list_exclusions(

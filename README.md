@@ -369,6 +369,11 @@ Authenticated endpoints:
 - `PUT /v1/dj-intros/exclusions` — upserts a track exclusion (`204`).
 - `DELETE /v1/dj-intros/exclusions?track_key=<urlencoded>` — clears an exclusion
   without deleting the track's timing (`204`).
+- `GET /v1/dj-intros/onsets` — lists the account's manual vocal starts, newest first.
+- `PUT /v1/dj-intros/onsets` — sets a track's vocal start by hand; it overrides
+  analysis (`204`).
+- `DELETE /v1/dj-intros/onsets?track_key=<urlencoded>` — clears a manual vocal
+  start (`204`).
 
 See the [client contract](docs/app-integration.md#dj-talk-over-intros) for the
 request/response shapes and caching rules.

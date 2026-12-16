@@ -134,7 +134,10 @@ The key may be at most 512 UTF-8 bytes; title and artist may each be at most
 {"track_key":"jellyfin:abc123","title":"Song","artist":"Artist","url":"https://media.example.net/Audio/abc123/stream","headers":{"X-Emby-Token":"…"}}
 ```
 
-The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000}`.
+The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000,"manual":false,"analyzed_onset_ms":12000}`.
+`vocal_onset_ms` is the manual vocal start when one is set (`manual: true`),
+otherwise the analyzed one; `analyzed_onset_ms` is always the analyzed value.
+A track with a manual vocal start is never fetched or analyzed.
 `url` may be null and `headers` may be omitted. `headers` holds the request
 headers the app sends when streaming `url` (at most 16; `Range`, `Host`,
 hop-by-hop and `Proxy-Authorization` are rejected). The server returns a cached
@@ -153,6 +156,15 @@ song's intro clean, regardless of its timing.
 - `PUT /v1/dj-intros/exclusions` takes the same object and returns `204`.
 - `DELETE /v1/dj-intros/exclusions?track_key=jellyfin%3Aabc123` clears the flag and
   returns `204` even if it was already clear. It keeps any cached timing.
+
+Manual vocal starts:
+
+- `GET /v1/dj-intros/onsets` returns `200` with a newest-first array of
+  `{"track_key":"jellyfin:abc123","title":"Song","artist":"Artist","vocal_onset_ms":21500}` objects.
+- `PUT /v1/dj-intros/onsets` takes the same object and returns `204`.
+  `vocal_onset_ms` must be 0–1800000 (30 minutes).
+- `DELETE /v1/dj-intros/onsets?track_key=jellyfin%3Aabc123` clears it and returns
+  `204` even if none was set. Lookups fall back to the analyzed timing.
 
 See [server setup](../README.md#dj-talk-over-intros) for the Sherpa-ONNX model
 download and `DJ_SPLEETER_VOCALS_MODEL` / `DJ_SPLEETER_ACCOMPANIMENT_MODEL`.

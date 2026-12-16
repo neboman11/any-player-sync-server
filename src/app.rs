@@ -103,6 +103,12 @@ pub fn build_router(
                 .put(dj_intros::put_exclusion)
                 .delete(dj_intros::delete_exclusion),
         )
+        .route(
+            "/v1/dj-intros/onsets",
+            get(dj_intros::list_onsets)
+                .put(dj_intros::put_onset)
+                .delete(dj_intros::delete_onset),
+        )
         .route("/v1/dj-passages/played", post(passages_api::played))
         .route(
             "/v1/admin/dj-ingest",
@@ -140,7 +146,11 @@ pub fn build_router(
             TraceLayer::new_for_http().make_span_with(|request: &Request<_>| {
                 let uri = if matches!(
                     request.uri().path(),
-                    "/v1/ws" | "/v1/dj-facts" | "/v1/dj-passages" | "/v1/dj-intros/exclusions"
+                    "/v1/ws"
+                        | "/v1/dj-facts"
+                        | "/v1/dj-passages"
+                        | "/v1/dj-intros/exclusions"
+                        | "/v1/dj-intros/onsets"
                 ) {
                     request.uri().path().to_owned()
                 } else {
