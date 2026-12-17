@@ -4,6 +4,7 @@ mod db;
 mod dj_fact_sources;
 mod dj_facts;
 mod dj_generate;
+mod dj_intros;
 mod errors;
 mod handlers;
 mod match_keys;
@@ -247,8 +248,16 @@ fn load_dj_model_catalog(
     )
 }
 
+fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new(dj_intros::WORKER_ARG)) {
+        return dj_intros::run_worker(args.next().as_deref(), args.next().as_deref());
+    }
+    run_server()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run_server() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -346,10 +355,14 @@ async fn main() -> anyhow::Result<()> {
         &dj_voice_catalog,
     )
     .await;
+    let dj_intro_analyzer = dj_intros::IntroAnalyzer::load(config.dj_intros)
+        .await
+        .map(Arc::new);
     let state = Arc::new(
         AppContext::new(pool, dj_model_catalog, dj_voice_catalog)
             .with_passages(passages)
-            .with_dj_generator(dj_generator),
+            .with_dj_generator(dj_generator)
+            .with_dj_intro_analyzer(dj_intro_analyzer),
     );
 
     let app = build_router(state, config.cors_allowed_origins, config.max_body_size);

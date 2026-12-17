@@ -37,6 +37,7 @@ Environment variables:
 - `DJ_VOICE_MODEL_PATH` (optional single-voice compatibility fallback; absolute path to an AI DJ Piper/VITS voice bundle `.zip`)
 - `DJ_VOICE_MODEL_VERSION` (default: `unversioned`; a label for the configured voice bundle, used by clients for cache-busting)
 - `DJ_LLM_URL`, `DJ_LLM_MODEL`, `DJ_LLM_API_KEY`, `DJ_LLM_GGUF_PATH`, `DJ_TTS_URL`, `DJ_TTS_MODEL`, `DJ_TTS_VOICE`, `DJ_TTS_API_KEY`, `DJ_ESPEAK_DATA_DIR` (optional; server-side DJ break generation - see "Server-side AI DJ generation" below)
+- `DJ_SPLEETER_VOCALS_MODEL`, `DJ_SPLEETER_ACCOMPANIMENT_MODEL` (optional; server-side vocal onset analysis)
 
 Examples:
 
@@ -295,11 +296,25 @@ Catalog endpoints use the same bearer authentication as the legacy endpoints:
 
 `POST /v1/dj-breaks` writes and voices one DJ break on the server, for apps set
 to generate breaks on the sync server (the Android default). The body is
-`{"title", "artist", "passages": [{"chunk_id", "text", "source"}], "voice_id"}`
+`{"title", "artist", "passages": [{"chunk_id", "text", "source"}], "voice_id", "max_seconds", "local_time"}`
 (passages as returned by `/v1/dj-passages`); the response is `audio/wav`, or
 `204` when the fact check rejects both drafts. It answers `503` unless both a
 script backend and a speech backend are configured. A URL wins when both of a
 pair are set.
+
+Optional `max_seconds` (3-60) asks for a 1-2 sentence break sized to fit a
+song's instrumental opening. The server converts it to a word budget, measures
+the synthesized speech, and retries once with fewer words if it runs long. It
+returns the last attempt either way, so clients must check the audio length.
+
+Optional `local_time` is the listener's RFC 3339 date-time with offset (for
+example `2026-12-13T19:42:05-06:00`). The script gets only the day and part of
+day ("Sunday evening") as context and may mention it in passing. Scripts never
+speak in the first person (I, me, we, us, our, ...); a draft that does is
+rewritten, like one that fails the fact check. Non-Latin names (for example
+Japanese titles) are romanized for the English voice after the fact check,
+Hepburn for Japanese; if no usable reading comes back, the break is skipped
+(`204`) rather than spoken wrongly.
 
 Script (Gemma 4 recommended):
 
@@ -324,6 +339,44 @@ Speech:
   in-process sherpa-onnx speech using the voice catalog's bundles. The app's
   selected voice is used; bundles are extracted under the temp directory on
   first use.
+
+
+### DJ talk-over intros
+
+The server can find where vocals start in Jellyfin, Plex, and custom HTTP(S)
+tracks so the app can play a DJ break over the instrumental intro. Spotify tracks
+are not analyzed. The server fetches the audio directly; clients do not upload it.
+
+Download and extract the [Sherpa-ONNX Spleeter 2-stem model](https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems-fp16.tar.bz2).
+Set `DJ_SPLEETER_VOCALS_MODEL` and `DJ_SPLEETER_ACCOMPANIMENT_MODEL` to the
+absolute paths of `vocals.fp16.onnx` and `accompaniment.fp16.onnx`, respectively.
+Mount the files into the container if running in Docker. With either model unset
+or unloadable, uncached lookups return a null onset; saved timings and exclusions
+remain available.
+
+The server fetches each track from the URL the app streams it from, using the
+request headers the app itself streams with (for example Jellyfin's auth
+headers; Plex tokens are part of the URL). Any HTTP(S) service the app uses is
+trusted. Those headers are only sent to the track's own origin; redirects to
+another origin are followed without them. Because accounts can make the server
+fetch arbitrary URLs, only give accounts to trusted users.
+
+Authenticated endpoints:
+
+- `POST /v1/dj-intros/lookup` — returns the account's exclusion flag and cached
+  or newly analyzed vocal onset and fade-out for a track.
+- `GET /v1/dj-intros/exclusions` — lists the account's excluded tracks, newest first.
+- `PUT /v1/dj-intros/exclusions` — upserts a track exclusion (`204`).
+- `DELETE /v1/dj-intros/exclusions?track_key=<urlencoded>` — clears an exclusion
+  without deleting the track's timing (`204`).
+- `GET /v1/dj-intros/onsets` — lists the account's manual vocal starts, newest first.
+- `PUT /v1/dj-intros/onsets` — sets a track's vocal start by hand; it overrides
+  analysis (`204`).
+- `DELETE /v1/dj-intros/onsets?track_key=<urlencoded>` — clears a manual vocal
+  start (`204`).
+
+See the [client contract](docs/app-integration.md#dj-talk-over-intros) for the
+request/response shapes and caching rules.
 
 ## Integration guide
 
