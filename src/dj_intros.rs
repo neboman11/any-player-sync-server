@@ -24,8 +24,8 @@ use crate::{errors::ApiError, handlers::authenticate_with_headers, state::AppCon
 
 pub(crate) use worker::{WORKER_ARG, run_worker};
 
-/// Version 2 added fade-out detection, so version 1 results are analyzed again.
-const ANALYZER_VERSION: i32 = 2;
+/// Version 2 added fade-out detection and version 3 trailing silence, so older results are analyzed again.
+const ANALYZER_VERSION: i32 = 3;
 /// The vocal analysis reads at most this much of the start of a track.
 const FETCH_LIMIT: usize = 8 * 1024 * 1024;
 /// Fade-out detection needs the whole track; longer files are not checked for a fade.
@@ -39,10 +39,12 @@ pub(crate) struct IntroConfig {
 type FlightKey = (i64, String);
 type Timing = Option<(i32, i32)>;
 
-/// One analysis of a track: its vocal timing (None when that failed) and fade-out.
+/// One analysis of a track: its vocal timing (None when that failed), fade-out and trailing
+/// silence (both None when the whole track could not be checked).
 struct Analysis {
     timing: Timing,
     outro_ms: Option<i32>,
+    silence_ms: Option<i32>,
 }
 type Flights = Mutex<HashMap<FlightKey, watch::Receiver<Option<bool>>>>;
 
@@ -112,8 +114,12 @@ impl IntroAnalyzer {
             };
             drop(worker);
             // A truncated download would put its cut-off in place of the track's real ending.
-            let outro_ms = complete.then(|| audio::outro_ms(bytes)).flatten();
-            Some(Analysis { timing, outro_ms })
+            let ending = complete.then(|| audio::ending(bytes)).flatten();
+            Some(Analysis {
+                timing,
+                outro_ms: ending.and_then(|ending| ending.outro_ms),
+                silence_ms: ending.map(|ending| ending.silence_ms),
+            })
         }).await.ok().flatten()
     }
 }
@@ -256,6 +262,8 @@ pub(crate) struct LookupResponse {
     analyzed_onset_ms: Option<i32>,
     /// How long before the end of the track its fade-out is half done; null without a fade-out.
     outro_ms: Option<i32>,
+    /// The silence at the end of the track (included in `outro_ms`); null when not measured.
+    tail_silence_ms: Option<i32>,
 }
 
 /// Longest vocal start a user may set by hand: 30 minutes.
@@ -352,9 +360,11 @@ struct Stored {
     analysis: Option<Option<i32>>,
     /// The current analysis's fade-out.
     outro: Option<i32>,
+    /// The current analysis's trailing silence.
+    silence: Option<i32>,
 }
 
-/// excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms, outro_ms
+/// excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms, outro_ms, tail_silence_ms
 type StoredRow = (
     bool,
     Option<i32>,
@@ -362,11 +372,12 @@ type StoredRow = (
     bool,
     Option<i32>,
     Option<i32>,
+    Option<i32>,
 );
 
 async fn stored(pool: &PgPool, user_id: i64, key: &str) -> Result<Stored, ApiError> {
     let row: Option<StoredRow> = sqlx::query_as(
-        "SELECT excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms, outro_ms
+        "SELECT excluded, analyzer_version, vocal_onset_ms, analysis_failed, manual_onset_ms, outro_ms, tail_silence_ms
          FROM dj_track_intros WHERE user_id = $1 AND track_key = $2",
     )
     .bind(user_id)
@@ -375,15 +386,18 @@ async fn stored(pool: &PgPool, user_id: i64, key: &str) -> Result<Stored, ApiErr
     .await
     .map_err(db_error)?;
     Ok(row
-        .map(|(excluded, version, onset, failed, manual, outro)| {
-            let current = version == Some(ANALYZER_VERSION) && (onset.is_some() || failed);
-            Stored {
-                excluded,
-                manual,
-                analysis: current.then_some(onset),
-                outro: outro.filter(|_| current),
-            }
-        })
+        .map(
+            |(excluded, version, onset, failed, manual, outro, silence)| {
+                let current = version == Some(ANALYZER_VERSION) && (onset.is_some() || failed);
+                Stored {
+                    excluded,
+                    manual,
+                    analysis: current.then_some(onset),
+                    outro: outro.filter(|_| current),
+                    silence: silence.filter(|_| current),
+                }
+            },
+        )
         .unwrap_or_default())
 }
 
@@ -395,16 +409,16 @@ async fn store_analysis(
 ) -> Result<(), ApiError> {
     let timing = analysis.timing;
     sqlx::query(
-        "INSERT INTO dj_track_intros (user_id, track_key, title, artist, vocal_onset_ms, analyzed_ms, analyzer_version, analysis_failed, outro_ms)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        "INSERT INTO dj_track_intros (user_id, track_key, title, artist, vocal_onset_ms, analyzed_ms, analyzer_version, analysis_failed, outro_ms, tail_silence_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (user_id, track_key) DO UPDATE SET
              vocal_onset_ms = EXCLUDED.vocal_onset_ms, analyzed_ms = EXCLUDED.analyzed_ms,
              analyzer_version = EXCLUDED.analyzer_version, analysis_failed = EXCLUDED.analysis_failed,
-             outro_ms = EXCLUDED.outro_ms, updated_at = now()
+             outro_ms = EXCLUDED.outro_ms, tail_silence_ms = EXCLUDED.tail_silence_ms, updated_at = now()
          WHERE dj_track_intros.analyzer_version IS NULL OR dj_track_intros.analyzer_version < EXCLUDED.analyzer_version",
     ).bind(user_id).bind(&track.track_key).bind(&track.title).bind(&track.artist)
         .bind(timing.map(|(onset, _)| onset)).bind(timing.map(|(_, duration)| duration))
-        .bind(ANALYZER_VERSION).bind(timing.is_none()).bind(analysis.outro_ms)
+        .bind(ANALYZER_VERSION).bind(timing.is_none()).bind(analysis.outro_ms).bind(analysis.silence_ms)
         .execute(pool).await.map_err(db_error)?;
     Ok(())
 }
@@ -445,6 +459,7 @@ pub(crate) async fn lookup(
         manual: row.manual.is_some(),
         analyzed_onset_ms: analyzed,
         outro_ms: row.outro,
+        tail_silence_ms: row.silence,
     }))
 }
 

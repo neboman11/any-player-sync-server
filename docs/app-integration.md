@@ -134,13 +134,16 @@ The key may be at most 512 UTF-8 bytes; title and artist may each be at most
 {"track_key":"jellyfin:abc123","title":"Song","artist":"Artist","url":"https://media.example.net/Audio/abc123/stream","headers":{"X-Emby-Token":"…"}}
 ```
 
-The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000,"manual":false,"analyzed_onset_ms":12000,"outro_ms":6500}`.
+The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000,"manual":false,"analyzed_onset_ms":12000,"outro_ms":6500,"tail_silence_ms":2000}`.
 `vocal_onset_ms` is the manual vocal start when one is set (`manual: true`),
 otherwise the analyzed one; `analyzed_onset_ms` is always the analyzed value.
 `outro_ms` is how long before the end of the track its fade-out is half done,
 including any trailing silence, or null when the track does not fade out. The
-app may start a DJ break that much before the song ends. A manual vocal start
-does not stop analysis, which also finds the fade-out.
+app may start a DJ break that much before the song ends. `tail_silence_ms` is
+the near-silence (below -60 dBFS) after the track's last audible moment, or null
+when the whole track was not fetched; the app may skip it when a DJ break follows.
+A manual vocal start does not stop analysis, which also finds the fade-out and
+trailing silence.
 `url` may be null and `headers` may be omitted. `headers` holds the request
 headers the app sends when streaming `url` (at most 16; `Range`, `Host`,
 hop-by-hop and `Proxy-Authorization` are rejected). The server returns a cached

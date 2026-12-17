@@ -122,9 +122,17 @@ fn decode(bytes: Vec<u8>) -> Option<Stereo> {
 /// Loudness envelope resolution for fade-out detection.
 pub(super) const BLOCK_MS: usize = 250;
 
-/// How long before the end of a complete track its fade-out is half done, or None when it does
-/// not fade out. Decodes the whole track, keeping only a [BLOCK_MS] power envelope.
-pub(super) fn outro_ms(bytes: Vec<u8>) -> Option<i32> {
+/// How a complete track ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Ending {
+    /// How long before the end its fade-out is half done; None when it does not fade out.
+    pub(super) outro_ms: Option<i32>,
+    /// The near-silence (below -60 dBFS) after its last audible moment.
+    pub(super) silence_ms: i32,
+}
+
+/// How a complete track ends. Decodes the whole track, keeping only a [BLOCK_MS] power envelope.
+pub(super) fn ending(bytes: Vec<u8>) -> Option<Ending> {
     let mut blocks = Vec::new();
     let (mut sum, mut count, mut width, mut frames) = (0_f64, 0, 0, 0_u64);
     let mut stream_rate = 0;
@@ -148,8 +156,25 @@ pub(super) fn outro_ms(bytes: Vec<u8>) -> Option<i32> {
     if count > 0 {
         blocks.push((sum / count as f64) as f32);
     }
-    outro_from_blocks(&blocks, (frames * 1000 / stream_rate as u64) as i64)
+    let total_ms = (frames * 1000 / stream_rate as u64) as i64;
+    Some(Ending {
+        outro_ms: outro_from_blocks(&blocks, total_ms),
+        silence_ms: trailing_silence_ms(&blocks, total_ms),
+    })
 }
+
+/// The time after the last [BLOCK_MS] block above -60 dBFS, on the same envelope as
+/// [outro_from_blocks]; 0 for a track that is silent throughout.
+pub(super) fn trailing_silence_ms(blocks: &[f32], total_ms: i64) -> i32 {
+    let Some(end) = blocks.iter().rposition(|&power| power > SILENCE_POWER) else {
+        return 0;
+    };
+    let audible_ms = (end as i64 + 1) * BLOCK_MS as i64;
+    i32::try_from((total_ms - audible_ms).max(0)).unwrap_or(0)
+}
+
+/// -60 dBFS as mean power.
+const SILENCE_POWER: f32 = 1e-6;
 
 /// Fade-out detection on mean-power blocks of [BLOCK_MS] covering a track of `total_ms`.
 ///

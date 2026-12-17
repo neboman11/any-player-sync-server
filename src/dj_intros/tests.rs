@@ -109,6 +109,23 @@ fn abrupt_endings_quiet_codas_and_swells_are_not_fades() {
 }
 
 #[test]
+fn trailing_silence_is_measured_after_the_last_audible_block() {
+    let silence = |blocks: &[f32]| {
+        audio::trailing_silence_ms(blocks, (blocks.len() * audio::BLOCK_MS) as i64)
+    };
+    assert_eq!(silence(&[body(), level(-120.0, 10)].concat()), 2_500);
+    // A fade counts as audible until it drops below -60 dBFS.
+    let faded = [body(), fade(40), level(-120.0, 8)].concat();
+    assert!(
+        (4_000..=5_000).contains(&silence(&faded)),
+        "{}",
+        silence(&faded)
+    );
+    assert_eq!(silence(&body()), 0, "no silence");
+    assert_eq!(silence(&level(-120.0, 40)), 0, "silent throughout");
+}
+
+#[test]
 fn detects_a_fade_out_in_decoded_audio() {
     const RATE: usize = 8_000;
     let (body_s, fade_s, silence_s) = (20, 8, 2);
@@ -142,8 +159,15 @@ fn detects_a_fade_out_in_decoded_audio() {
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
     // The body is at -9 dBFS: the fade is 6 dB below it ~0.7 s in and reaches -60 dBFS ~5.8 s in.
-    let ms = audio::outro_ms(wav).unwrap();
+    let ending = audio::ending(wav).unwrap();
+    let ms = ending.outro_ms.unwrap();
     assert!((6_400..=7_200).contains(&ms), "{ms}");
+    // The fade's last ~2.2 s below -60 dBFS and the 2 s of digital silence.
+    assert!(
+        (4_000..=4_500).contains(&ending.silence_ms),
+        "{}",
+        ending.silence_ms
+    );
 }
 
 #[test]
@@ -322,6 +346,7 @@ async fn exclusions_are_user_private_and_do_not_overwrite_cached_analysis() {
         &Analysis {
             timing: Some((1200, 9000)),
             outro_ms: Some(4_500),
+            silence_ms: Some(2_000),
         },
     )
     .await
@@ -346,6 +371,7 @@ async fn exclusions_are_user_private_and_do_not_overwrite_cached_analysis() {
     assert!(response.excluded);
     assert_eq!(response.vocal_onset_ms, Some(1200));
     assert_eq!(response.outro_ms, Some(4_500));
+    assert_eq!(response.tail_silence_ms, Some(2_000));
     let other = lookup(
         state.clone(),
         bearer(&other_token),
@@ -451,6 +477,7 @@ async fn manual_onsets_override_analysis_and_are_user_private() {
         &Analysis {
             timing: Some((3_000, 9_000)),
             outro_ms: None,
+            silence_ms: None,
         },
     )
     .await
