@@ -24,8 +24,9 @@ use crate::{errors::ApiError, handlers::authenticate_with_headers, state::AppCon
 
 pub(crate) use worker::{WORKER_ARG, run_worker};
 
-/// Version 2 added fade-out detection and version 3 trailing silence, so older results are analyzed again.
-const ANALYZER_VERSION: i32 = 3;
+/// Version 2 added fade-out detection, version 3 trailing silence, and version 4 ends the music where
+/// it stops being heard instead of at -60 dBFS, so older results are analyzed again.
+const ANALYZER_VERSION: i32 = 4;
 /// The vocal analysis reads at most this much of the start of a track.
 const FETCH_LIMIT: usize = 8 * 1024 * 1024;
 /// Fade-out detection needs the whole track; longer files are not checked for a fade.
@@ -260,9 +261,10 @@ pub(crate) struct LookupResponse {
     vocal_onset_ms: Option<i32>,
     manual: bool,
     analyzed_onset_ms: Option<i32>,
-    /// How long before the end of the track its fade-out is half done; null without a fade-out.
+    /// How long before the end of the track the audible part of its fade-out is half done; null
+    /// without a fade-out.
     outro_ms: Option<i32>,
-    /// The silence at the end of the track (included in `outro_ms`); null when not measured.
+    /// The inaudible end of the track (included in `outro_ms`); null when not measured.
     tail_silence_ms: Option<i32>,
 }
 

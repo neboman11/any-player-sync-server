@@ -137,11 +137,12 @@ The key may be at most 512 UTF-8 bytes; title and artist may each be at most
 The `200` response is `{"track_key":"jellyfin:abc123","excluded":false,"vocal_onset_ms":12000,"manual":false,"analyzed_onset_ms":12000,"outro_ms":6500,"tail_silence_ms":2000}`.
 `vocal_onset_ms` is the manual vocal start when one is set (`manual: true`),
 otherwise the analyzed one; `analyzed_onset_ms` is always the analyzed value.
-`outro_ms` is how long before the end of the track its fade-out is half done,
-including any trailing silence, or null when the track does not fade out. The
-app may start a DJ break that much before the song ends. `tail_silence_ms` is
-the near-silence (below -60 dBFS) after the track's last audible moment, or null
-when the whole track was not fetched; the app may skip it when a DJ break follows.
+`outro_ms` is how long before the end of the track the audible part of its
+fade-out is half done, including `tail_silence_ms`, or null when the track does
+not fade out. The app may start a DJ break that much before the song ends.
+`tail_silence_ms` is the end of the track after its music stops being heard (25 dB
+below the level it falls from, or below -60 dBFS), or null when the whole track
+was not fetched; the app may skip it when a DJ break follows.
 A manual vocal start does not stop analysis, which also finds the fade-out and
 trailing silence.
 `url` may be null and `headers` may be omitted. `headers` holds the request

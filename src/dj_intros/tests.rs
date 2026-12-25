@@ -79,18 +79,19 @@ fn outro(blocks: &[f32]) -> Option<i32> {
 #[test]
 fn finds_the_middle_of_a_fade_out_including_trailing_silence() {
     let track = [body(), fade(40), level(-120.0, 8)].concat();
-    // The 10 s fade is 6 dB below the body after ~0.7 s and reaches -60 dBFS after ~7 s, so its
-    // midpoint is ~3.9 s in; the fade's remaining ~6 s and 2 s of silence follow.
+    // The 10 s fade leaves the body after ~0.7 s and is 25 dB below it after ~3.7 s, so its audible
+    // midpoint is ~2.2 s in; the fade's remaining ~7.8 s and 2 s of silence follow.
     let ms = outro(&track).unwrap();
-    assert!((7_500..=8_800).contains(&ms), "{ms}");
+    assert!((9_300..=10_300).contains(&ms), "{ms}");
 }
 
 #[test]
 fn fades_from_a_quiet_final_section_are_measured_from_that_section() {
     // 30 s at -16 dBFS after a louder body, then an 8 s fade: the quiet section is not part of it.
     let track = [body(), level(-16.0, 120), fade_from(-16.0, 32)].concat();
+    // 25 dB down after ~3.1 s of the 8 s: the midpoint is ~1.9 s in.
     let ms = outro(&track).unwrap();
-    assert!((4_000..=5_500).contains(&ms), "{ms}");
+    assert!((5_500..=6_700).contains(&ms), "{ms}");
 }
 
 #[test]
@@ -109,18 +110,22 @@ fn abrupt_endings_quiet_codas_and_swells_are_not_fades() {
 }
 
 #[test]
-fn trailing_silence_is_measured_after_the_last_audible_block() {
+fn trailing_silence_is_measured_from_where_the_music_stops_being_heard() {
     let silence = |blocks: &[f32]| {
         audio::trailing_silence_ms(blocks, (blocks.len() * audio::BLOCK_MS) as i64)
     };
     assert_eq!(silence(&[body(), level(-120.0, 10)].concat()), 2_500);
-    // A fade counts as audible until it drops below -60 dBFS.
+    // A 10 s fade to -80 dBFS counts until it is 25 dB down after ~3.7 s; 2 s of silence follow.
     let faded = [body(), fade(40), level(-120.0, 8)].concat();
     assert!(
-        (4_000..=5_000).contains(&silence(&faded)),
+        (7_800..=8_800).contains(&silence(&faded)),
         "{}",
         silence(&faded)
     );
+    // So does the quiet tail of an ending too short to be a fade.
+    assert_eq!(silence(&[body(), level(-45.0, 6)].concat()), 1_500);
+    // A long quiet closing section after a loud body is music, not a tail.
+    assert_eq!(silence(&[body(), level(-45.0, 160)].concat()), 0, "coda");
     assert_eq!(silence(&body()), 0, "no silence");
     assert_eq!(silence(&level(-120.0, 40)), 0, "silent throughout");
 }
@@ -158,13 +163,13 @@ fn detects_a_fade_out_in_decoded_audio() {
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
-    // The body is at -9 dBFS: the fade is 6 dB below it ~0.7 s in and reaches -60 dBFS ~5.8 s in.
+    // The 8 s fade falls 8.75 dB/s: it leaves the body ~0.5 s in and is 25 dB down ~2.9 s in.
     let ending = audio::ending(wav).unwrap();
     let ms = ending.outro_ms.unwrap();
-    assert!((6_400..=7_200).contains(&ms), "{ms}");
-    // The fade's last ~2.2 s below -60 dBFS and the 2 s of digital silence.
+    assert!((7_900..=8_700).contains(&ms), "{ms}");
+    // The fade's inaudible last ~5.1 s and the 2 s of digital silence.
     assert!(
-        (4_000..=4_500).contains(&ending.silence_ms),
+        (6_700..=7_500).contains(&ending.silence_ms),
         "{}",
         ending.silence_ms
     );

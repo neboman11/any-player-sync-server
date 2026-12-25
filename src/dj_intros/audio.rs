@@ -127,7 +127,7 @@ pub(super) const BLOCK_MS: usize = 250;
 pub(super) struct Ending {
     /// How long before the end its fade-out is half done; None when it does not fade out.
     pub(super) outro_ms: Option<i32>,
-    /// The near-silence (below -60 dBFS) after its last audible moment.
+    /// What follows its music: the inaudible tail of a fade or ring-out, and silence.
     pub(super) silence_ms: i32,
 }
 
@@ -163,29 +163,57 @@ pub(super) fn ending(bytes: Vec<u8>) -> Option<Ending> {
     })
 }
 
-/// The time after the last [BLOCK_MS] block above -60 dBFS, on the same envelope as
-/// [outro_from_blocks]; 0 for a track that is silent throughout.
+/// The time after the music's end, on the same envelope as [outro_from_blocks]; 0 for a track
+/// that is silent throughout.
 pub(super) fn trailing_silence_ms(blocks: &[f32], total_ms: i64) -> i32 {
-    let Some(end) = blocks.iter().rposition(|&power| power > SILENCE_POWER) else {
+    let Some(end) = music_end(blocks, find_fade(blocks)) else {
         return 0;
     };
     let audible_ms = (end as i64 + 1) * BLOCK_MS as i64;
     i32::try_from((total_ms - audible_ms).max(0)).unwrap_or(0)
 }
 
-/// -60 dBFS as mean power.
-const SILENCE_POWER: f32 = 1e-6;
+/// Below this level a block is silent however quiet the track is.
+const SILENCE_DB: f32 = -60.0;
+/// An ending this far below the level it falls from is no longer heard as music.
+const INAUDIBLE_DROP_DB: f32 = 25.0;
 
-/// Fade-out detection on mean-power blocks of [BLOCK_MS] covering a track of `total_ms`.
+fn db(power: f32) -> f32 {
+    10.0 * (power.max(1e-12)).log10()
+}
+
+/// The last block still heard as music: within [INAUDIBLE_DROP_DB] of the level `fade` started from,
+/// or of the track's level 5–15 s before its last sound, so a quiet closing section is kept.
+fn music_end(blocks: &[f32], fade: Option<Fade>) -> Option<usize> {
+    let end = blocks.iter().rposition(|&power| db(power) > SILENCE_DB)?;
+    let level = match fade {
+        Some(fade) => fade.body_db,
+        None if end >= 60 => {
+            let mut section: Vec<f32> = blocks[end - 60..end - 20].iter().map(|&p| db(p)).collect();
+            section.sort_by(f32::total_cmp);
+            section[section.len() / 2]
+        }
+        None => return Some(end),
+    };
+    let floor = (level - INAUDIBLE_DROP_DB).max(SILENCE_DB);
+    blocks.iter().rposition(|&power| db(power) > floor)
+}
+
+/// Where a fade-out starts and the level it starts from.
+#[derive(Clone, Copy)]
+struct Fade {
+    start: usize,
+    body_db: f32,
+}
+
+/// Fade-out detection on mean-power blocks of [BLOCK_MS].
 ///
 /// Walking back from the last block above -60 dBFS, the fade starts at the last 1 s level within
 /// 4 dB of the median level of the 10 s before it, so a fade from a quiet final section counts.
 /// It lasts 2–25 s, never swells back by more than 4 dB, and ends at least 20 dB below where it
-/// started. Abrupt endings, short ring-outs, long quiet codas and swells are not fades. Returns the
-/// time from the fade's midpoint to the end of the track, which includes any trailing silence.
-pub(super) fn outro_from_blocks(blocks: &[f32], total_ms: i64) -> Option<i32> {
-    let db = |power: f32| 10.0 * (power.max(1e-12)).log10();
-    let end = blocks.iter().rposition(|&power| db(power) > -60.0)?;
+/// started. Abrupt endings, short ring-outs, long quiet codas and swells are not fades.
+fn find_fade(blocks: &[f32]) -> Option<Fade> {
+    let end = blocks.iter().rposition(|&power| db(power) > SILENCE_DB)?;
     // At least 10 s of audible track; shorter clips have no meaningful body level.
     if end < 40 {
         return None;
@@ -218,8 +246,19 @@ pub(super) fn outro_from_blocks(blocks: &[f32], total_ms: i64) -> Option<i32> {
         }
         quietest = quietest.min(level);
     }
+    Some(Fade {
+        start,
+        body_db: body,
+    })
+}
+
+/// The time from the middle of the audible part of a fade-out to the end of a track of `total_ms`,
+/// which includes the [trailing_silence_ms]; None when the track does not fade out.
+pub(super) fn outro_from_blocks(blocks: &[f32], total_ms: i64) -> Option<i32> {
+    let fade = find_fade(blocks)?;
+    let end = music_end(blocks, Some(fade))?.max(fade.start);
     let block = BLOCK_MS as i64;
-    let midpoint = ((start as i64 + 1) * block + (end as i64 + 1) * block) / 2;
+    let midpoint = ((fade.start as i64 + 1) * block + (end as i64 + 1) * block) / 2;
     i32::try_from(total_ms - midpoint).ok().filter(|ms| *ms > 0)
 }
 
