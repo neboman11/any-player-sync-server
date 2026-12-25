@@ -296,14 +296,20 @@ Catalog endpoints use the same bearer authentication as the legacy endpoints:
 
 `POST /v1/dj-breaks` writes and voices one DJ break on the server, for apps set
 to generate breaks on the sync server (the Android default). The body is
-`{"title", "artist", "passages": [{"chunk_id", "text", "source"}], "voice_id", "max_seconds", "local_time"}`
+`{"title", "artist", "passages": [{"chunk_id", "text", "source"}], "voice_id", "max_seconds", "local_time", "previous": {"title", "artist", "passages"}}`
 (passages as returned by `/v1/dj-passages`); the response is `audio/wav`, or
 `204` when the fact check rejects both drafts. It answers `503` unless both a
 script backend and a speech backend are configured. A URL wins when both of a
 pair are set.
 
+Optional `previous` is the song playing before the break. A full break opens
+with a one-sentence comment on it, fact-checked against its own passages; without
+passages, or when no comment passes the check, it only names the song. It is
+ignored with `max_seconds`.
+
 Optional `max_seconds` (3-60) asks for a 1-2 sentence break sized to fit a
-song's instrumental opening. The server converts it to a word budget, measures
+song's instrumental opening. It shares a fun fact and names the song or artist
+only when the fact needs it. The server converts it to a word budget, measures
 the synthesized speech, and retries once with fewer words if it runs long. It
 returns the last attempt either way, so clients must check the audio length.
 
