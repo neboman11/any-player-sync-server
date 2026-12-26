@@ -32,6 +32,7 @@ pub struct AppConfig {
     pub dj_voice_model_version: String,
     /// Optional operator-owned JSON catalog manifest, set with `DJ_VOICE_MODELS_MANIFEST_PATH`.
     pub dj_voice_models_manifest_path: Option<PathBuf>,
+    pub dj_intros: crate::dj_intros::IntroConfig,
     /// Directory with multilingual-e5-small `config.json`, `tokenizer.json`, `model.safetensors`
     /// (`DJ_EMBEDDING_MODEL_DIR`). Unset or unloadable disables passage retrieval and ingestion.
     #[allow(dead_code)]
@@ -150,6 +151,10 @@ impl AppConfig {
             dj_voice_model_path,
             dj_voice_model_version,
             dj_voice_models_manifest_path,
+            dj_intros: crate::dj_intros::IntroConfig {
+                vocals: optional("DJ_SPLEETER_VOCALS_MODEL").map(PathBuf::from),
+                accompaniment: optional("DJ_SPLEETER_ACCOMPANIMENT_MODEL").map(PathBuf::from),
+            },
             dj_embedding_model_dir,
             genius_token,
             lastfm_api_key,

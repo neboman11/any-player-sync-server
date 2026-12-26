@@ -32,6 +32,7 @@ candle-transformers = "0.11.0"
 tokenizers = { version = "0.23.2", default-features = false, features = ["onig"] }
 scraper = "0.27.0"
 sherpa-onnx = { version = "1.13.8", default-features = false, features = ["shared"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "flac", "aac", "isomp4", "ogg", "vorbis", "wav", "pcm"] }
 llama-cpp-2 = { version = "=0.1.157", default-features = false }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"
