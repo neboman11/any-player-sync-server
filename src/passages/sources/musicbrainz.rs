@@ -24,6 +24,18 @@ impl MusicBrainz {
         }
     }
 
+    pub(crate) async fn search_artists(&self, name: &str) -> Result<Value, super::SourceError> {
+        let literal = name.replace('\\', "\\\\").replace('"', "\\\"");
+        let query = format!("artist:\"{literal}\" OR alias:\"{literal}\"");
+        let query = utf8_percent_encode(&query, NON_ALPHANUMERIC);
+        self.http
+            .get_json(
+                &format!("https://musicbrainz.org/ws/2/artist?fmt=json&limit=25&query={query}"),
+                &[],
+            )
+            .await
+    }
+
     pub async fn fetch(&self, track: &TrackRequest, scope: Scope) -> SourceResult {
         if !scope.song {
             return Ok(vec![]);

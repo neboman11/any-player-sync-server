@@ -239,6 +239,7 @@ pub async fn ensure_schema(pool: &PgPool) -> anyhow::Result<()> {
         .await?;
     }
 
+    crate::plays::ensure(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }

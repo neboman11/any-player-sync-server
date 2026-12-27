@@ -40,8 +40,7 @@ pub struct AppConfig {
     /// Genius API client access token (`GENIUS_TOKEN`); unset skips the Genius source.
     #[allow(dead_code)]
     pub genius_token: Option<String>,
-    /// Last.fm API key (`LASTFM_API_KEY`); unset skips the Last.fm source.
-    #[allow(dead_code)]
+    /// Last.fm API key (`LASTFM_API_KEY`); unset skips DJ lookups and genre fallback on Last.fm.
     pub lastfm_api_key: Option<String>,
 }
 

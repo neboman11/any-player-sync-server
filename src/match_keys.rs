@@ -46,21 +46,41 @@ const TITLE_QUALIFIERS: &[&str] = &[
 /// The title with release qualifiers removed ("American Woman - 2024 Remaster" -> "American
 /// Woman", "Song (feat. X)" -> "Song"). Returns the input unchanged when nothing strips.
 pub fn base_title(title: &str) -> &str {
-    let mut base = title.split(" - ").next().unwrap_or(title).trim_end();
+    strip_title_brackets(title.split(" - ").next().unwrap_or(title).trim_end(), title)
+}
+
+fn has_title_qualifier(value: &str) -> bool {
+    value
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '.')
+        .any(|word| TITLE_QUALIFIERS.contains(&word))
+}
+
+fn strip_title_brackets<'a>(mut base: &'a str, original: &'a str) -> &'a str {
     while let Some(close) = base.chars().last().filter(|c| matches!(c, ')' | ']')) {
         let open = if close == ')' { '(' } else { '[' };
         let Some(start) = base.rfind(open) else { break };
-        let inner = base[start + 1..base.len() - 1].to_lowercase();
-        let qualifier = inner.trim().chars().all(|c| c.is_ascii_digit())
-            || inner
-                .split(|c: char| !c.is_alphanumeric() && c != '.')
-                .any(|word| TITLE_QUALIFIERS.contains(&word));
+        let inner = &base[start + 1..base.len() - 1];
+        let qualifier =
+            inner.trim().chars().all(|c| c.is_ascii_digit()) || has_title_qualifier(inner);
         if !qualifier || start == 0 {
             break;
         }
         base = base[..start].trim_end();
     }
-    if base.is_empty() { title } else { base }
+    if base.is_empty() { original } else { base }
+}
+
+/// Review grouping retains meaningful dash-separated title text, removing only release qualifiers.
+pub(crate) fn review_title(title: &str) -> &str {
+    let mut base = strip_title_brackets(title.trim(), title);
+    while let Some((name, suffix)) = base.rsplit_once(" - ") {
+        if name.trim().is_empty() || !has_title_qualifier(suffix) {
+            break;
+        }
+        base = strip_title_brackets(name.trim_end(), title);
+    }
+    base
 }
 
 /// Lookup keys for a player-supplied title: as given, plus without release qualifiers.

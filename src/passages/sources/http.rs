@@ -45,9 +45,7 @@ impl SourceHttp {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(8))
-            .user_agent(
-                "any-player-sync-server/1.5 (DJ passage ingest; https://github.com/neboman11)",
-            )
+            .user_agent("any-player-sync-server/1.5 (music metadata; https://github.com/neboman11)")
             .build()
             .expect("reqwest client");
         Self {

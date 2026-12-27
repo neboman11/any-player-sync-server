@@ -38,6 +38,15 @@ impl LastFm {
         self.http.get_json(&url, &[]).await
     }
 
+    pub(crate) async fn artist_top_tags(&self, name: &str) -> Result<Value, SourceError> {
+        let url = format!(
+            "https://ws.audioscrobbler.com/2.0/?method=artist.getTopTags&format=json&autocorrect=0&api_key={}&artist={}",
+            enc(&self.api_key),
+            enc(name),
+        );
+        self.http.get_json(&url, &[]).await
+    }
+
     pub async fn fetch(&self, track: &TrackRequest, scope: Scope) -> SourceResult {
         let mut docs = Vec::new();
         for artist in artist_parts(&track.artist) {

@@ -14,7 +14,8 @@ use tower_http::{
 use tracing::warn;
 
 use crate::{
-    dj_facts, dj_generate, dj_intros, handlers, passages::api as passages_api, state::AppContext,
+    dj_facts, dj_generate, dj_intros, handlers, passages::api as passages_api, plays,
+    state::AppContext,
 };
 
 pub fn build_router(
@@ -137,12 +138,18 @@ pub fn build_router(
                 .patch(handlers::patch_app_state),
         )
         .route("/v1/ws", get(handlers::ws_updates))
+        .route("/v1/plays", post(plays::upload).delete(plays::clear))
+        .route(
+            "/v1/plays/settings",
+            get(plays::settings).put(plays::set_settings),
+        )
+        .route("/v1/plays/review", get(plays::review))
         .layer(DefaultBodyLimit::max(max_body_size))
         .layer(Extension(max_body_size))
         .layer(CompressionLayer::new())
         .layer(cors)
         .layer(
-            // Redact query strings containing websocket bearer tokens or DJ track metadata.
+            // Redact query strings on routes handling tokens, DJ metadata or listening history.
             TraceLayer::new_for_http().make_span_with(|request: &Request<_>| {
                 let uri = if matches!(
                     request.uri().path(),
@@ -151,6 +158,9 @@ pub fn build_router(
                         | "/v1/dj-passages"
                         | "/v1/dj-intros/exclusions"
                         | "/v1/dj-intros/onsets"
+                        | "/v1/plays"
+                        | "/v1/plays/settings"
+                        | "/v1/plays/review"
                 ) {
                     request.uri().path().to_owned()
                 } else {
