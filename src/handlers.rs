@@ -41,15 +41,18 @@ fn bearer_token_from_headers(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+/// A test-only credential that exercises the public router without a PostgreSQL dependency.
+#[cfg(test)]
+pub(crate) const CATALOG_TEST_TOKEN: &str = "catalog-test-token";
+
 pub(crate) async fn authenticate_with_headers(
     state: &Arc<AppContext>,
     headers: &HeaderMap,
 ) -> Result<AuthenticatedUser, ApiError> {
     let token = bearer_token_from_headers(headers)
         .ok_or_else(|| ApiError::unauthorized("missing Authorization: Bearer token".to_string()))?;
-    // A test-only credential exercises the public router without a PostgreSQL dependency.
     #[cfg(test)]
-    if token == "catalog-test-token" {
+    if token == CATALOG_TEST_TOKEN {
         return Ok(AuthenticatedUser {
             id: 1,
             name: "catalog-test".to_string(),

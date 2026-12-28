@@ -10,6 +10,7 @@ mod handlers;
 mod match_keys;
 mod models;
 mod passages;
+mod plays;
 mod shutdown;
 mod state;
 mod ws;
@@ -337,10 +338,16 @@ async fn run_server() -> anyhow::Result<()> {
             }
         }
     };
+    let musicbrainz = Arc::new(passages::sources::musicbrainz::MusicBrainz::new());
+    let lastfm = config
+        .lastfm_api_key
+        .map(passages::sources::lastfm::LastFm::new)
+        .map(Arc::new);
     if let Some(engine) = &passages {
         let sources = Arc::new(passages::sources::Sources::from_config(
-            config.lastfm_api_key.clone(),
-            config.genius_token.clone(),
+            Arc::clone(&musicbrainz),
+            lastfm.clone(),
+            config.genius_token,
         ));
         tokio::spawn(passages::worker::run(
             pool.clone(),
@@ -359,7 +366,7 @@ async fn run_server() -> anyhow::Result<()> {
         .await
         .map(Arc::new);
     let state = Arc::new(
-        AppContext::new(pool, dj_model_catalog, dj_voice_catalog)
+        AppContext::new(pool.clone(), dj_model_catalog, dj_voice_catalog)
             .with_passages(passages)
             .with_dj_generator(dj_generator)
             .with_dj_intro_analyzer(dj_intro_analyzer),
@@ -369,10 +376,21 @@ async fn run_server() -> anyhow::Result<()> {
 
     info!(address = %config.bind_address, "sync server listening");
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-
+    let genre_worker = tokio::spawn(plays::resolve_pending(pool, musicbrainz, lastfm));
+    let stop_worker = genre_worker.abort_handle();
+    let served = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            stop_worker.abort();
+        })
+        .await;
+    genre_worker.abort();
+    if let Err(err) = genre_worker.await
+        && !err.is_cancelled()
+    {
+        error!("listening history genre worker stopped unexpectedly");
+    }
+    served?;
     Ok(())
 }
 

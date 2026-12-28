@@ -11,6 +11,7 @@ pub mod wikipedia;
 
 use crate::passages::NewDocument;
 use crate::passages::jobs::TrackRequest;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum SourceError {
@@ -33,16 +34,20 @@ pub type SourceResult = Result<Vec<NewDocument>, SourceError>;
 
 pub struct Sources {
     pub wikipedia: wikipedia::Wikipedia,
-    pub musicbrainz: musicbrainz::MusicBrainz,
+    pub musicbrainz: Arc<musicbrainz::MusicBrainz>,
     pub wikidata: wikidata::Wikidata,
     pub songfacts: songfacts::Songfacts,
-    pub lastfm: Option<lastfm::LastFm>,
+    pub lastfm: Option<Arc<lastfm::LastFm>>,
     pub genius: Option<genius::Genius>,
 }
 
 impl Sources {
-    pub fn from_config(lastfm_key: Option<String>, genius_token: Option<String>) -> Self {
-        if lastfm_key.is_none() {
+    pub fn from_config(
+        musicbrainz: Arc<musicbrainz::MusicBrainz>,
+        lastfm: Option<Arc<lastfm::LastFm>>,
+        genius_token: Option<String>,
+    ) -> Self {
+        if lastfm.is_none() {
             tracing::warn!("LASTFM_API_KEY not set; Last.fm DJ source disabled");
         }
         if genius_token.is_none() {
@@ -50,10 +55,10 @@ impl Sources {
         }
         Self {
             wikipedia: wikipedia::Wikipedia::new(),
-            musicbrainz: musicbrainz::MusicBrainz::new(),
+            musicbrainz,
             wikidata: wikidata::Wikidata::new(),
             songfacts: songfacts::Songfacts::new(),
-            lastfm: lastfm_key.map(lastfm::LastFm::new),
+            lastfm,
             genius: genius_token.map(genius::Genius::new),
         }
     }

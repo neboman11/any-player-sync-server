@@ -38,6 +38,7 @@ Environment variables:
 - `DJ_VOICE_MODEL_VERSION` (default: `unversioned`; a label for the configured voice bundle, used by clients for cache-busting)
 - `DJ_LLM_URL`, `DJ_LLM_MODEL`, `DJ_LLM_API_KEY`, `DJ_LLM_GGUF_PATH`, `DJ_TTS_URL`, `DJ_TTS_MODEL`, `DJ_TTS_VOICE`, `DJ_TTS_API_KEY`, `DJ_ESPEAK_DATA_DIR` (optional; server-side DJ break generation - see "Server-side AI DJ generation" below)
 - `DJ_SPLEETER_VOCALS_MODEL`, `DJ_SPLEETER_ACCOMPANIMENT_MODEL` (optional; server-side vocal onset analysis)
+- `LASTFM_API_KEY` (optional; enables Last.fm for DJ passages and as a fallback for Your Year genres)
 
 Examples:
 
@@ -122,6 +123,29 @@ changes (state, position, current track) without resending the whole queue, pass
 their last write returned as `expected_version`. If the merged app state exceeds `MAX_BODY_SIZE`,
 the server rejects the patch with `413` without writing it. The response on success carries
 `version`, `updated_at` and `namespace` but omits `data`.
+
+### Listening history (Your Year)
+
+These endpoints use the normal bearer token. History and settings are private to each user and shared across their devices.
+
+| Endpoint | Request and result |
+| --- | --- |
+| `POST /v1/plays` | Send `{"client_id":"device-id","plays":[...]}` with at most 200 plays. A `200` response contains `{"accepted":n}`, counting all processed plays, even duplicates or plays discarded because of a pause or clear. Invalid batches return `400` with `error.code` set to `bad_request` and store nothing. |
+| `GET /v1/plays/settings` | Returns `{"paused":false}` or `{"paused":true}`. |
+| `PUT /v1/plays/settings` | Send and receive `{"paused":true}` or `{"paused":false}`. Late uploads are checked against when listening started. |
+| `DELETE /v1/plays` | Clears the user's history and returns `204`. Plays started at or before the clear are ignored even if uploaded later. |
+| `GET /v1/plays/review?year=2026` | Returns listening totals, top songs/artists/genres, genre coverage, available years, local month/hour breakdowns, and new artist discoveries. An empty year has zero totals and no top entries. |
+
+Each play has `id`, `source` (`spotify`, `jellyfin`, `plex`, or `custom`), `track_id`,
+`title`, `artist`, `album`, `duration_ms`, `image_url`, `started_at`, `ended_at`,
+`utc_offset_minutes`, and `listened_ms`. Use RFC 3339 timestamps, milliseconds for durations,
+and unique IDs for distinct plays. Overlapping reports for the same track from different devices
+count once, with the larger listened time. Artwork is kept only for HTTPS Spotify image URLs.
+
+For genre enrichment, the server sends **artist names only** to MusicBrainz and, if
+`LASTFM_API_KEY` is set, to Last.fm when MusicBrainz doesn't supply genres. The shared cache
+does not include user IDs, track names, or play times. Genre enrichment works without the
+DJ embedding model.
 
 ### Realtime updates
 
